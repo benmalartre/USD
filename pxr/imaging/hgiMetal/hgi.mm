@@ -6,6 +6,9 @@
 //
 #include "pxr/base/arch/defines.h"
 
+#include <atomic>
+#include <cstdio>
+
 #include "pxr/imaging/hgi/debugCodes.h"
 #include "pxr/imaging/hgiMetal/hgi.h"
 #include "pxr/imaging/hgiMetal/buffer.h"
@@ -31,6 +34,54 @@
 #include "pxr/base/tf/type.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
+
+// TEMPORARY DIAGNOSTIC (Jivaro/Aurora black viewport) -- command buffers are otherwise committed
+// without ever checking status/error, so GPU faults (after which macOS silently ignores all
+// further submissions from the process) go unnoticed. Create every command buffer with
+// per-encoder execution status and log failures. Remove once the Aurora issue is resolved.
+static id<MTLCommandBuffer>
+_DiagNewCommandBuffer(id<MTLCommandQueue> queue)
+{
+    if (@available(macOS 11.0, ios 14.0, *)) {
+        MTLCommandBufferDescriptor* desc = [MTLCommandBufferDescriptor new];
+        desc.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+        id<MTLCommandBuffer> cb = [queue commandBufferWithDescriptor:desc];
+        [desc release];
+        return cb;
+    }
+    return [queue commandBuffer];
+}
+
+static void
+_DiagAddErrorHandler(id<MTLCommandBuffer> commandBuffer)
+{
+    [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cb)
+    {
+        static std::atomic<int> sErrorCount(0);
+        if (cb.status != MTLCommandBufferStatusError || sErrorCount++ >= 20) {
+            return;
+        }
+        fprintf(stderr, "[DIAG-MTL] command buffer failed: %s\n",
+                cb.error ? cb.error.description.UTF8String : "(no error)");
+        if (@available(macOS 11.0, ios 14.0, *)) {
+            NSArray* infos = cb.error.userInfo[MTLCommandBufferEncoderInfoErrorKey];
+            for (id<MTLCommandBufferEncoderInfo> info in infos) {
+                const char* state = "unknown";
+                switch (info.errorState) {
+                    case MTLCommandEncoderErrorStateCompleted: state = "completed"; break;
+                    case MTLCommandEncoderErrorStateAffected:  state = "affected";  break;
+                    case MTLCommandEncoderErrorStateFaulted:   state = "FAULTED";   break;
+                    case MTLCommandEncoderErrorStatePending:   state = "pending";   break;
+                    default: break;
+                }
+                fprintf(stderr, "[DIAG-MTL]   encoder '%s' signposts=%s state=%s\n",
+                        info.label ? info.label.UTF8String : "",
+                        info.debugSignposts ? info.debugSignposts.description.UTF8String : "",
+                        state);
+            }
+        }
+    }];
+}
 
 TF_REGISTRY_FUNCTION(TfType)
 {
@@ -90,7 +141,7 @@ HgiMetal::HgiMetal(id<MTLDevice> device)
 
     _commandQueue = [_device newCommandQueueWithMaxCommandBufferCount:
                      commandBufferPoolSize];
-    _commandBuffer = [_commandQueue commandBuffer];
+    _commandBuffer = _DiagNewCommandBuffer(_commandQueue);
     [_commandBuffer retain];
 
     _capabilities.reset(new HgiMetalCapabilities(_device));
@@ -460,7 +511,7 @@ HgiMetal::GetPrimaryCommandBuffer(HgiCmds *requester, bool flush)
 id<MTLCommandBuffer>
 HgiMetal::GetSecondaryCommandBuffer()
 {
-    id<MTLCommandBuffer> commandBuffer = [_commandQueue commandBuffer];
+    id<MTLCommandBuffer> commandBuffer = _DiagNewCommandBuffer(_commandQueue);
     [commandBuffer retain];
     return commandBuffer;
 }
@@ -488,7 +539,7 @@ HgiMetal::CommitPrimaryCommandBuffer(
 
     CommitSecondaryCommandBuffer(_commandBuffer, waitType);
     [_commandBuffer release];
-    _commandBuffer = [_commandQueue commandBuffer];
+    _commandBuffer = _DiagNewCommandBuffer(_commandQueue);
     [_commandBuffer retain];
 
     _workToFlush = false;
@@ -515,6 +566,7 @@ HgiMetal::CommitSecondaryCommandBuffer(
          }];
     }
 
+    _DiagAddErrorHandler(commandBuffer);
     [commandBuffer commit];
     if (waitType == CommitCommandBuffer_WaitUntilScheduled) {
         [commandBuffer waitUntilScheduled];
