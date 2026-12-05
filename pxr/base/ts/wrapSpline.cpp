@@ -173,10 +173,22 @@ static object _WrapSample(
     return object();
 }
 
+static GfInterval _WrapDiff(
+    const TsSpline& self,
+    const TsSpline& other,
+    const GfInterval& compareInterval)
+{
+    return self.Diff(other, compareInterval);
+}
+
 void wrapSpline()
 {
     using This = TsSpline;
 
+    // Do not generate compiler warnings for the deprecated inner looping
+    // methods
+    ARCH_PRAGMA_PUSH
+    ARCH_PRAGMA_DEPRECATED
     class_<This>("Spline", no_init)
 
         .def("__init__",
@@ -192,7 +204,6 @@ void wrapSpline()
         .def("__str__", &_WrapStr)
 
         .def("GetValueTypeName", &_WrapGetValueTypeName)
-        .def("SetTimeValued", &This::SetTimeValued)
         .def("IsTimeValued", &This::IsTimeValued)
         .def("SetCurveType", &This::SetCurveType)
         .def("GetCurveType", &This::GetCurveType)
@@ -201,6 +212,8 @@ void wrapSpline()
         .def("GetPreExtrapolation", &This::GetPreExtrapolation)
         .def("SetPostExtrapolation", &This::SetPostExtrapolation)
         .def("GetPostExtrapolation", &This::GetPostExtrapolation)
+        .def("IsPreExtrapolationValid", &This::IsPreExtrapolationValid)
+        .def("IsPostExtrapolationValid", &This::IsPostExtrapolationValid)
 
         .def("SetInnerLoopParams", &This::SetInnerLoopParams)
         .def("GetInnerLoopParams", &This::GetInnerLoopParams)
@@ -239,8 +252,13 @@ void wrapSpline()
               arg("tolerance"),
               arg("withSources") = false))
 
+        .def("Diff", &_WrapDiff,
+             (arg("other"),
+              arg("compareInterval") = GfInterval::GetFullInterval()))
+
         .def("BakeInnerLoops", &This::BakeInnerLoops)
         .def("GetKnotsWithInnerLoopsBaked", &This::GetKnotsWithInnerLoopsBaked)
+
         .def("GetKnotsWithLoopsBaked", &This::GetKnotsWithLoopsBaked,
              arg("interval"))
 
@@ -249,7 +267,9 @@ void wrapSpline()
         .def("IsEmpty", &This::IsEmpty)
         .def("HasValueBlocks", &This::HasValueBlocks)
         .def("HasLoops", &This::HasLoops)
+
         .def("HasInnerLoops", &This::HasInnerLoops)
+
         .def("HasExtrapolatingLoops", &This::HasExtrapolatingLoops)
 
         .def("HasValueBlockAtTime", &This::HasValueBlockAtTime)
@@ -257,7 +277,16 @@ void wrapSpline()
         .def("IsSupportedValueType",
             &This::IsSupportedValueType)
         .staticmethod("IsSupportedValueType")
+
+        .def("GetTruncated",
+             &This::GetTruncated)
+        .def("GetTimeScaled",
+             &This::GetTimeScaled)
+        .def("Concatenate",
+             &This::Concatenate)
+        .staticmethod("Concatenate")
         ;
+    ARCH_PRAGMA_POP
 
     _CanBreakdownResult::Wrap<_CanBreakdownResult>("_CanBreakdownResult",
                                                    "reason");

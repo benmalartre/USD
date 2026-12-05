@@ -308,6 +308,14 @@ public:
     /// Returns \c false if the layer has no remembered file name or the 
     /// layer type cannot be saved. The layer will not be overwritten if the 
     /// file exists and the layer is not dirty unless \p force is true.
+    ///
+    /// \note If the layer is a USD text or binary file, its existing file
+    /// version is preserved unless the saved content requires newer versions to
+    /// represent, in which case it is automatically upgraded to the required
+    /// version.  If SetIdentifier() or UpdateAssetInfo() has changed where the
+    /// layer will be written, a complete new file is written: a text layer still
+    /// preserves its version, but a binary layer is written at the current
+    /// version for newly created files, as Export() does.
     SDF_API
     bool Save(bool force = false) const;
 
@@ -321,8 +329,8 @@ public:
     ///
     /// Note that the file name or comment of the original layer is not
     /// updated. This only saves a copy of the layer to the given filename.
-    /// Subsequent calls to Save() will still save the layer to it's
-    /// previously remembered file name.
+    /// Subsequent calls to Save() will still save the layer to its previously
+    /// remembered file name.
     SDF_API
     bool Export(const std::string& filename, 
                 const std::string& comment = std::string(),
@@ -472,6 +480,15 @@ public:
         std::string* layerPath,
         FileFormatArguments* arguments);
 
+    /// Splits the given layer identifier and returns its constituent layer path 
+    /// and arguments as a pair of strings.
+    ///
+    /// First element of the pair is the layer path, and the second element is
+    /// the arguments string.
+    SDF_API
+    static std::pair<std::string, std::string> SplitIdentifier(
+        const std::string& identifier);
+
     /// Joins the given layer path and arguments into an identifier.
     SDF_API
     static std::string CreateIdentifier(
@@ -482,9 +499,34 @@ public:
     SDF_API
     const std::string& GetIdentifier() const;
 
-    /// Sets the layer identifier. 
+    /// Sets the layer identifier.
     /// Note that the new identifier must have the same arguments (if any)
     /// as the old identifier.
+    ///
+    /// This does not change the layer's file format, so the new identifier must
+    /// not name something that would be read as a different format than this
+    /// layer is written in; doing so posts an error and leaves the layer
+    /// unchanged.  Retargeting a \c .usda layer to \c .usdc, for instance, is
+    /// rejected, while retargeting either to \c .usd is allowed because \c .usd
+    /// is read as whichever format it contains.  Use Export() to write a layer
+    /// in a different format.
+    ///
+    /// For a layer with no resolved path -- an anonymous layer being given a
+    /// real identifier -- there is no file to examine, so this check compares
+    /// the formats' file extensions instead.  That is conservative: naming an
+    /// anonymous layer \c .usd is rejected even though writing it would have
+    /// succeeded.  Export() is unaffected.
+    ///
+    /// This detaches the layer from the asset it was read from and associates
+    /// it with the asset the new identifier resolves to: a subsequent Save()
+    /// writes the layer's current content there, and a subsequent Reload()
+    /// reads from there.
+    ///
+    /// If the layer streams its data (see StreamsData(); binary \c .usdc and \c
+    /// .usd files for example), content continues to be read from the original
+    /// asset.  Call Save() or Reload() to complete the move to the new
+    /// identifier.  The original asset must remain intact until the move is
+    /// completed.
     SDF_API
     void SetIdentifier(const std::string& identifier);
 
@@ -492,6 +534,9 @@ public:
     /// layer identifier, which updates asset information such as the layer's
     /// resolved path and other asset info. This may be used to update the
     /// layer after external changes to the underlying asset system.
+    ///
+    /// Note that if the layer's resolved path changes, streaming layers may
+    /// still read from the original asset.  See notes in SetIdentifier().
     SDF_API
     void UpdateAssetInfo();
 
@@ -1052,6 +1097,8 @@ public:
     VtDictionary GetCustomLayerData() const;
 
     /// Sets the CustomLayerData dictionary associated with this layer.
+    ///
+    /// Dictionary values that are empty VtValue are invalid.
     SDF_API
     void SetCustomLayerData(const VtDictionary& value);
 
@@ -1069,6 +1116,8 @@ public:
     VtDictionary GetExpressionVariables() const;
     
     /// Sets the expression variables dictionary for this layer.
+    ///
+    /// Dictionary values that are empty VtValue are invalid.
     SDF_API
     void SetExpressionVariables(const VtDictionary& expressionVars);
 
@@ -1425,7 +1474,8 @@ public:
     /// The layer's root prims are namespace children of the pseudo-root.
     /// The pseudo-root exists to make the namespace hierarchy a tree
     /// instead of a forest.  This simplifies the implementation of
-    /// some algorithms.
+    /// some algorithms.  Note that the layer's metadata is considered owned
+    /// by the pseudo root spec.
     ///
     /// A layer always has a pseudo-root prim.
     SDF_API
@@ -1611,6 +1661,12 @@ public:
 
         return hasValue && (!outValue.isValueBlock);
     }
+
+    /// If there is a time sample authored at \p time, return its value's
+    /// typeid(), otherwise return typeid(void).
+    SDF_API
+    const std::type_info &
+    QueryTimeSampleTypeid(const SdfPath &path, double time) const;
 
     SDF_API
     void SetTimeSample(const SdfPath& path, double time, 
@@ -1885,16 +1941,12 @@ private:
     // regardless of those conditions.
     bool _Save(bool force) const;
 
-    // A helper method used by Save and Export.
-    // This method allows Save to specify the existing file format and Export
-    // to use the format provided by the file extension in newFileName. If no
-    // file format can be discovered from the file name, the existing file
-    // format associated with the layer will be used in both cases. This allows
-    // users to export and save to any file name, regardless of extension.
-    bool _WriteToFile(const std::string& newFileName, 
-                      const std::string& comment, 
-                      SdfFileFormatConstPtr fileFormat,
-                      const FileFormatArguments& args) const;
+    // Helper for Save and Export, checks whether or not writing to \p
+    // newFileName with \p format is supported and issues diagnostics and
+    // returns false if not.
+    bool _CheckFormatWritability(bool isSave,
+                                 SdfFileFormatConstPtr format,
+                                 const std::string &newFileName) const;
 
     // Swap contents of _data and data. This operation does not register
     // inverses or emit change notification.
@@ -1910,7 +1962,8 @@ private:
     // consider property spec fields. In some cases, this can avoid expensive
     // operations which would pull large amounts of data.
     template<typename DeleteSpecFunc, typename CreateSpecFunc, 
-            typename GetFieldValuesFunc, typename SetFieldFunc, typename ErrorFunc>
+             typename GetFieldValuesFunc, typename SetFieldFunc,
+             typename ErrorFunc>
     void _ProcessIncomingData(const SdfAbstractDataPtr &newData,
                               const SdfSchemaBase *newDataSchema,
                               bool processPropertyFields,

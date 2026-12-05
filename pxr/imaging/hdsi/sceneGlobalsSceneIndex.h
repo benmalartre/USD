@@ -11,7 +11,6 @@
 
 #include "pxr/imaging/hd/filteringSceneIndex.h"
 #include "pxr/usd/sdf/path.h"
-#include <optional>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -106,14 +105,11 @@ protected:
         const HdSceneIndexObserver::DirtiedPrimEntries &entries) override;
 
 private:
-    friend class _SceneGlobalsDataSource;
+    class _SceneGlobalsSchemaDataSource;
+    using _SceneGlobalsSchemaDataSourceHandle =
+        std::shared_ptr<_SceneGlobalsSchemaDataSource>;
 
-    SdfPath _activeRenderPassPrimPath;
-    std::optional<SdfPath> _activeRenderSettingsPrimPath;
-    std::optional<SdfPath> _primaryCameraPrimPath;
-    double _time = std::numeric_limits<double>::quiet_NaN();
-    double _timeCodesPerSecond = 24.0;
-    int _sceneStateId = 0;
+    const _SceneGlobalsSchemaDataSourceHandle _sceneGlobalsSchemaDataSource;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

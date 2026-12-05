@@ -6,8 +6,6 @@
 //
 #include "pxr/imaging/garch/glApi.h"
 
-#include "pxr/imaging/glf/diagnostic.h"
-
 #include "pxr/imaging/hdSt/bufferArrayRange.h"
 #include "pxr/imaging/hdSt/drawItem.h"
 #include "pxr/imaging/hdSt/geometricShader.h"
@@ -70,19 +68,12 @@ HdStRenderPassState::HdStRenderPassState(
     , _renderPassShader(renderPassShader)
     , _fallbackLightingShader(std::make_shared<HdSt_FallbackLightingShader>())
     , _clipPlanesBufferSize(0)
-    , _alphaThresholdCurrent(0)
     , _resolveMultiSampleAov(true)
 {
     _lightingShader = _fallbackLightingShader;
 }
 
 HdStRenderPassState::~HdStRenderPassState() = default;
-
-bool
-HdStRenderPassState::_UseAlphaMask() const
-{
-    return (_alphaThreshold > 0.0f);
-}
 
 unsigned int
 HdStRenderPassState::_GetFramebufferHeight() const
@@ -233,7 +224,6 @@ HdStRenderPassState::Prepare(
 {
     HD_TRACE_FUNCTION();
     HF_MALLOC_TAG_FUNCTION();
-    GLF_GROUP_FUNCTION();
 
     HdRenderPassState::Prepare(resourceRegistry);
 
@@ -255,9 +245,8 @@ HdStRenderPassState::Prepare(
     }
 
     // allocate bar if it does not exist
-    if (!_renderPassStateBar || 
-        _clipPlanesBufferSize < clipPlanes.size() ||
-        _alphaThresholdCurrent != _alphaThreshold) {
+    if (!_renderPassStateBar ||
+        _clipPlanesBufferSize < clipPlanes.size()) {
         HdBufferSpecVector bufferSpecs;
 
         // note: InterleavedMemoryManager computes the offsets in the packed
@@ -273,6 +262,9 @@ HdStRenderPassState::Prepare(
             HdTupleType{matType, 1});
         bufferSpecs.emplace_back(
             HdShaderTokens->projectionMatrix,
+            HdTupleType{matType, 1});
+        bufferSpecs.emplace_back(
+            HdShaderTokens->projectionInverseMatrix,
             HdTupleType{matType, 1});
         bufferSpecs.emplace_back(
             HdShaderTokens->imageToWorldMatrix,
@@ -317,12 +309,9 @@ HdStRenderPassState::Prepare(
             HdShaderTokens->multisampleCount,
             HdTupleType{HdTypeUInt32, 1});
 
-        if (_UseAlphaMask()) {
-            bufferSpecs.emplace_back(
-                HdShaderTokens->alphaThreshold,
-                HdTupleType{HdTypeFloat, 1});
-        }
-        _alphaThresholdCurrent = _alphaThreshold;
+        bufferSpecs.emplace_back(
+            HdShaderTokens->alphaThreshold,
+            HdTupleType{HdTypeFloat, 1});
 
         bufferSpecs.emplace_back(
             HdShaderTokens->tessLevel,
@@ -331,21 +320,28 @@ HdStRenderPassState::Prepare(
             HdShaderTokens->viewport,
             HdTupleType{HdTypeFloatVec4, 1});
 
-        // Avoid shader permutations when using 0-4 clip planes by always
-        // allocating storage for 4 clip planes.
-        static constexpr size_t s_minNumClipPlanes = 4;
-        _clipPlanesBufferSize =
-            std::max<size_t>(clipPlanes.size(), s_minNumClipPlanes);
-        bufferSpecs.emplace_back(
-            HdShaderTokens->clipPlanes,
-            HdTupleType{HdTypeFloatVec4, _clipPlanesBufferSize});
 
-        bufferSpecs.emplace_back(
-            HdShaderTokens->numClipPlanes,
-            HdTupleType{HdTypeUInt32, 1});
+        if (maxClipPlanes > 0) {
+            // We allocate for clip planes based on whether clip planes are
+            // supported, not whether they are enabled, to avoid costly shader
+            // recompilation when toggling clip planes on and off. When clip
+            // planes are supported (maxClipPlanes > 0), we allocate storage for
+            // up to four clip planes, limited by maxClipPlanes.
+            const size_t minNumClipPlanes =
+                std::min<size_t>(maxClipPlanes, 4UL);
+            _clipPlanesBufferSize =
+                std::max<size_t>(clipPlanes.size(), minNumClipPlanes);
 
+            bufferSpecs.emplace_back(
+                HdShaderTokens->numClipPlanes,
+                HdTupleType{HdTypeUInt32, 1});
+
+            bufferSpecs.emplace_back(
+                HdShaderTokens->clipPlanes,
+                HdTupleType{HdTypeFloatVec4, _clipPlanesBufferSize});
+        }
         // allocate interleaved buffer
-        _renderPassStateBar = 
+        _renderPassStateBar =
             hdStResourceRegistry->AllocateUniformBufferArrayRange(
                 HdTokens->drawingShader, bufferSpecs,
                 HdBufferArrayUsageHintBitsUniform);
@@ -401,6 +397,10 @@ HdStRenderPassState::Prepare(
             projMatrix,
             doublesSupported),
         std::make_shared<HdVtBufferSource>(
+            HdShaderTokens->projectionInverseMatrix,
+            projMatrix.GetInverse(),
+            doublesSupported),
+        std::make_shared<HdVtBufferSource>(
             HdShaderTokens->imageToWorldMatrix,
             GetImageToWorldMatrix(),
             doublesSupported),
@@ -453,18 +453,16 @@ HdStRenderPassState::Prepare(
                 renderBuffer->GetMSAASampleCount() : 1;
         }
     }
-            
+
     sources.push_back(
         std::make_shared<HdVtBufferSource>(
             HdShaderTokens->multisampleCount,
             VtValue(multisampleCount)));
 
-    if (_UseAlphaMask()) {
-        sources.push_back(
-            std::make_shared<HdVtBufferSource>(
-                HdShaderTokens->alphaThreshold,
-                VtValue(_alphaThreshold)));
-    }
+    sources.push_back(
+        std::make_shared<HdVtBufferSource>(
+            HdShaderTokens->alphaThreshold,
+            VtValue(_alphaThreshold)));
 
     sources.push_back(
         std::make_shared<HdVtBufferSource>(
@@ -476,18 +474,20 @@ HdStRenderPassState::Prepare(
             VtValue(
                 _ComputeDataWindow(
                     _framing, _viewport))));
-
-    if (clipPlanes.size() > 0) {
+    if (maxClipPlanes > 0) {
         sources.push_back(
             std::make_shared<HdVtBufferSource>(
-                HdShaderTokens->clipPlanes,
-                VtValue(clipPlanes),
-                clipPlanes.size()));
+                HdShaderTokens->numClipPlanes,
+                VtValue(uint32_t(clipPlanes.size()))));
+
+        if (!clipPlanes.empty()) {
+                sources.push_back(
+                    std::make_shared<HdVtBufferSource>(
+                        HdShaderTokens->clipPlanes,
+                        VtValue(clipPlanes),
+                        clipPlanes.size()));
+        }
     }
-    sources.push_back(
-    std::make_shared<HdVtBufferSource>(
-        HdShaderTokens->numClipPlanes,
-        VtValue(uint32_t(clipPlanes.size()))));
 
     hdStResourceRegistry->AddSources(_renderPassStateBar, std::move(sources));
 
@@ -517,7 +517,7 @@ HdStRenderPassState::SetLightingShader(HdStLightingShaderSharedPtr const &lighti
     }
 }
 
-void 
+void
 HdStRenderPassState::SetRenderPassShader(
     HdStRenderPassShaderSharedPtr const &renderPassShader)
 {
@@ -645,7 +645,7 @@ void
 HdStRenderPassState::ApplyStateFromCamera()
 {
     // notify view-transform to the lighting shader to update its uniform block
-    // this needs to be done in execute as a multi camera setup may have been 
+    // this needs to be done in execute as a multi camera setup may have been
     // synced with a different view matrix baked in for shadows.
     // SetCamera will no-op if the transforms are the same as before.
     _lightingShader->SetCamera(GetWorldToViewMatrix(),
@@ -655,8 +655,6 @@ HdStRenderPassState::ApplyStateFromCamera()
 void
 HdStRenderPassState::Bind(HgiCapabilities const &hgiCapabilities)
 {
-    GLF_GROUP_FUNCTION();
-
     // when adding another GL state change here, please document
     // which states to be altered at the comment in the header file
 
@@ -694,7 +692,7 @@ HdStRenderPassState::Bind(HgiCapabilities const &hgiCapabilities)
     } else {
         glDisable(GL_STENCIL_TEST);
     }
-    
+
     // Line width
     if (_lineWidth > 0) {
         glLineWidth(_lineWidth);
@@ -725,7 +723,7 @@ HdStRenderPassState::Bind(HgiCapabilities const &hgiCapabilities)
     } else {
         glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     }
-    
+
     glEnable(GL_PROGRAM_POINT_SIZE);
     GLint glMaxClipPlanes;
     glGetIntegerv(GL_MAX_CLIP_PLANES, &glMaxClipPlanes);
@@ -749,7 +747,7 @@ HdStRenderPassState::Bind(HgiCapabilities const &hgiCapabilities)
             }
         }
     }
-    
+
     if (hgiCapabilities.IsSet(HgiDeviceCapabilitiesBitsConservativeRaster)) {
         if (_conservativeRasterizationEnabled) {
             glEnable(GL_CONSERVATIVE_RASTERIZATION_NV);
@@ -766,7 +764,7 @@ HdStRenderPassState::Bind(HgiCapabilities const &hgiCapabilities)
         }
     } else {
         glDisable(GL_MULTISAMPLE);
-        // If not using GL_MULTISAMPLE, use GL_POINT_SMOOTH to render points as 
+        // If not using GL_MULTISAMPLE, use GL_POINT_SMOOTH to render points as
         // circles instead of square.
         // XXX Switch points rendering to emit quad with FS that draws circle.
         glEnable(GL_POINT_SMOOTH);
@@ -779,7 +777,6 @@ HdStRenderPassState::Bind(HgiCapabilities const &hgiCapabilities)
 void
 HdStRenderPassState::Unbind(HgiCapabilities const &hgiCapabilities)
 {
-    GLF_GROUP_FUNCTION();
     // restore back to the GL defaults
 
     if (!GetDepthBiasUseDefault()) {
@@ -853,8 +850,7 @@ HdStRenderPassState::GetShaderHash() const
     // used.
     return TfHash::Combine(
         hash,
-        _clipPlanesBufferSize,
-        _UseAlphaMask()
+        _clipPlanesBufferSize
     );
 }
 
@@ -1017,7 +1013,7 @@ HdStRenderPassState::MakeGraphicsCmdsDesc(
             useMultiSample && renderBuffer->IsMultiSampled();
         const VtValue rv = renderBuffer->GetResource(multiSampled);
 
-        if (!TF_VERIFY(rv.IsHolding<HgiTextureHandle>(), 
+        if (!TF_VERIFY(rv.IsHolding<HgiTextureHandle>(),
             "Invalid render buffer texture")) {
             continue;
         }
@@ -1124,7 +1120,7 @@ HdStRenderPassState::_InitAttachmentState(
     HgiGraphicsPipelineDesc * pipeDesc,
     bool firstDrawBatch) const
 {
-    // For Metal and Vulkan, we have to pass the color and depth descriptors 
+    // For Metal and Vulkan, we have to pass the color and depth descriptors
     // down so that they are available when creating the Render Pipeline State
     // for the fragment shaders.
     HdRenderPassAovBindingVector const& aovBindings = GetAovBindings();
@@ -1135,7 +1131,7 @@ HdStRenderPassState::_InitAttachmentState(
         _InitAttachmentDesc(
             attachment, binding, binding.renderBuffer, aovIndex);
 
-        // For HgiVulkan, don't want to run a clear operation unless this is 
+        // For HgiVulkan, don't want to run a clear operation unless this is
         // the first draw batch in a graphics cmds submission.
         if (!firstDrawBatch) {
             attachment.loadOp = HgiAttachmentLoadOpLoad;
@@ -1248,7 +1244,9 @@ HdStRenderPassState::_InitRasterizationState(
 
     rasterizationState->conservativeRaster = _conservativeRasterizationEnabled;
 
-    rasterizationState->numClipDistances = GetClipPlanes().size();
+    rasterizationState->numClipDistances =
+        geometricShader->GetUseHardwareClipPlanes()
+            ? GetClipPlanes().size() : 0;
 }
 
 void
@@ -1313,12 +1311,12 @@ HdStRenderPassState::GetGraphicsPipelineHash(
     for (HdRenderPassAovBinding const& binding : GetAovBindings()) {
         HdStRenderBuffer *renderBuffer =
             static_cast<HdStRenderBuffer*>(binding.renderBuffer);
-        
+
         const uint32_t msaaCount = renderBuffer->IsMultiSampled() ?
             renderBuffer->GetMSAASampleCount() : 1;
         const bool clear =
             firstDrawBatch ? !binding.clearValue.IsEmpty() : false;
-        
+
         hash = TfHash::Combine(hash,
                                binding.aovName,
                                renderBuffer->GetFormat(),
@@ -1327,6 +1325,78 @@ HdStRenderPassState::GetGraphicsPipelineHash(
     }
 
     return hash;
+}
+
+void
+HdStRenderPassState::CopyAllExceptShaderFrom(
+    const HdStRenderPassState& other)
+{
+    _camera = other._camera;
+    _viewport = other._viewport;
+    _framing = other._framing;
+    if (other._overrideWindowPolicy.has_value()) {
+        _overrideWindowPolicy.emplace(other._overrideWindowPolicy.value());
+    } else {
+        _overrideWindowPolicy.reset();
+    }
+    _overrideColor = other._overrideColor;
+    _wireframeColor = other._wireframeColor;
+    _pointColor = other._pointColor;
+    _pointSize = other._pointSize;
+    _lightingEnabled = other._lightingEnabled;
+    _clippingEnabled = other._clippingEnabled;
+    _maskColor = other._maskColor;
+    _indicatorColor = other._indicatorColor;
+    _pointSelectedSize = other._pointSelectedSize;
+    _alphaThreshold = other._alphaThreshold;
+    _tessLevel = other._tessLevel;
+    _drawRange = other._drawRange;
+    _depthBiasUseDefault = other._depthBiasUseDefault;
+    _depthBiasEnabled = other._depthBiasEnabled;
+    _depthBiasConstantFactor = other._depthBiasConstantFactor;
+    _depthBiasSlopeFactor = other._depthBiasSlopeFactor;
+    _depthFunc = other._depthFunc;
+    _depthMaskEnabled = other._depthMaskEnabled;
+    _depthTestEnabled = other._depthTestEnabled;
+    _depthClampEnabled = other._depthClampEnabled;
+    _depthRange = other._depthRange;
+    _cullStyle = other._cullStyle;
+    _stencilFunc = other._stencilFunc;
+    _stencilRef = other._stencilRef;
+    _stencilMask = other._stencilMask;
+    _stencilFailOp = other._stencilFailOp;
+    _stencilZFailOp = other._stencilZFailOp;
+    _stencilZPassOp = other._stencilZPassOp;
+    _stencilEnabled = other._stencilEnabled;
+    _lineWidth = other._lineWidth;
+    _blendColorOp = other._blendColorOp;
+    _blendColorSrcFactor = other._blendColorSrcFactor;
+    _blendColorDstFactor = other._blendColorDstFactor;
+    _blendAlphaOp = other._blendAlphaOp;
+    _blendAlphaSrcFactor = other._blendAlphaSrcFactor;
+    _blendAlphaDstFactor = other._blendAlphaDstFactor;
+    _blendConstantColor = other._blendConstantColor;
+    _blendEnabled = other._blendEnabled;
+    _alphaToCoverageEnabled = other._alphaToCoverageEnabled;
+    _colorMaskUseDefault = other._colorMaskUseDefault;
+    _colorMasks.assign(other._colorMasks.cbegin(), other._colorMasks.cend());
+    _aovBindings.assign(other._aovBindings.cbegin(), other._aovBindings.cend());
+    _aovInputBindings.assign(
+        other._aovInputBindings.cbegin(), other._aovInputBindings.cend());
+    _useMultiSampleAov = other._useMultiSampleAov;
+    _conservativeRasterizationEnabled = other._conservativeRasterizationEnabled;
+    _stepSize = other._stepSize;
+    _stepSizeLighting = other._stepSizeLighting;
+    _multiSampleEnabled = other._multiSampleEnabled;
+    _worldToViewMatrix = other._worldToViewMatrix;
+    _projectionMatrix = other._projectionMatrix;
+    _clipPlanes.assign(other._clipPlanes.cbegin(), other._clipPlanes.cend());
+    _cullMatrix = other._cullMatrix;
+    _fallbackLightingShader = other._fallbackLightingShader;
+    _lightingShader = other._lightingShader;
+    _renderPassStateBar = other._renderPassStateBar;
+    _clipPlanesBufferSize = other._clipPlanesBufferSize;
+    _resolveMultiSampleAov = other._resolveMultiSampleAov;
 }
 
 

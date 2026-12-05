@@ -23,6 +23,10 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             Tf.Type(Usd.SchemaBase).FindDerivedByName("TestMultiApplyAPI")
         cls.ComposeMetadataAPIType = \
             Tf.Type(Usd.SchemaBase).FindDerivedByName("TestComposeMetadataAPI")
+        cls.APISchemaForCanOnlyApplyToAPIType = \
+            Tf.Type(Usd.SchemaBase).FindDerivedByName("TestAPISchemaForCanOnlyApplyToAPI")
+        cls.MultiAPISchemaForCanOnlyApplyToAPIType = \
+            Tf.Type(Usd.SchemaBase).FindDerivedByName("TestMultiAPISchemaForCanOnlyApplyToAPI")
         cls.SingleCanApplyAPIType = \
             Tf.Type(Usd.SchemaBase).FindDerivedByName("TestSingleCanApplyAPI")
         cls.MultiCanApplyAPIType = \
@@ -78,6 +82,43 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         cls.PropertyOversTypedPrimDerivedPrimType = \
             Tf.Type(Usd.SchemaBase).FindDerivedByName("TestPropertyOversTypedPrimDerived")
 
+    def test_SimpleAbstractSchemaPrimDefinition(self):
+        """
+        Tests the prim definition for a simple abstract schema that also has a
+        built-in API schema
+        """
+        primDef = Usd.SchemaRegistry().FindAbstractPrimDefinition(
+            "TestAbstractTypedWithAPIApplied")
+        self.assertTrue(primDef)
+        self.assertEqual(primDef.GetLocallyDefinedPropertyNames(),
+                         ['abstractAttr'])
+        self.assertEqual(primDef.GetPropertyNames(), 
+                         ['single:relationship', 'single:token_attr',
+                          'single:bool_attr', 'abstractAttr', 
+                          'single:no_fallback'])
+        self.assertEqual(primDef.GetAppliedAPISchemas(), ["TestSingleApplyAPI"])
+        abstractIntAttr = primDef.GetAttributeDefinition("abstractAttr")
+        self.assertEqual(abstractIntAttr.GetTypeName(), Sdf.ValueTypeNames.Int)
+        self.assertEqual(abstractIntAttr.GetFallbackValue(), 1)
+
+    @unittest.skipIf(Tf.GetEnvSetting('USD_DISABLE_AUTO_APPLY_API_SCHEMAS'),
+                    "Auto apply API schemas are disabled")
+    def test_SimpleAbstractSchemaPrimDefinitionWithAutoApplySchema(self):
+        # TestSingleApplyAPI is auto applied to
+        # TestTypedSchemaForAutoApplyAbstractBase
+        primDef = Usd.SchemaRegistry().FindAbstractPrimDefinition(
+            "TestTypedSchemaForAutoApplyAbstractBase")
+        self.assertTrue(primDef)
+        self.assertEqual(primDef.GetLocallyDefinedPropertyNames(),
+                         ['testAttr', 'testRel'])
+        self.assertEqual(primDef.GetPropertyNames(),
+                         ['single:relationship', 'single:token_attr', 
+                          'single:bool_attr', 'compose:relationship', 
+                          'compose:token_attr', 'compose:bool_attr', 
+                          'single:no_fallback', 'testAttr', 'testRel'])
+        self.assertEqual(primDef.GetAppliedAPISchemas(), ["TestSingleApplyAPI",
+                         "TestComposeMetadataAPI"])
+
     def test_SimpleTypedSchemaPrimDefinition(self):
         """
         Tests the prim definition for a simple typed schema that has no
@@ -86,7 +127,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         primDef = Usd.SchemaRegistry().FindConcretePrimDefinition(
             "TestTypedSchema")
         self.assertTrue(primDef)
-        self.assertEqual(primDef.GetPropertyNames(), ["testAttr", "testRel"])
+        self.assertEqual(primDef.GetPropertyNames(), ["testRel", "testAttr"])
         self.assertEqual(primDef.GetAppliedAPISchemas(), [])
         self.assertEqual(primDef.GetDocumentation(), "Testing typed schema.")
 
@@ -115,8 +156,12 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         self.assertTrue(singleApplyAPIDef)
         self.assertEqual(singleApplyAPIDef.GetAppliedAPISchemas(), 
                          ["TestSingleApplyAPI"])
+        self.assertEqual(singleApplyAPIDef.GetLocallyDefinedPropertyNames(), [
+            "single:relationship", "single:token_attr", "single:bool_attr",
+            "single:no_fallback"])
         self.assertEqual(singleApplyAPIDef.GetPropertyNames(), [
-            "single:bool_attr", "single:relationship", "single:token_attr"])
+            "single:relationship", "single:token_attr", "single:bool_attr",
+            "single:no_fallback"])
         self.assertEqual(singleApplyAPIDef.GetDocumentation(),
             "Test single apply API schema.")
 
@@ -128,6 +173,10 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         self.assertTrue(multiApplyAPIDef)
         self.assertEqual(multiApplyAPIDef.GetAppliedAPISchemas(), 
             ["TestMultiApplyAPI:__INSTANCE_NAME__"])
+        self.assertEqual(multiApplyAPIDef.GetLocallyDefinedPropertyNames(), [
+            "multi:__INSTANCE_NAME__:bool_attr", 
+            "multi:__INSTANCE_NAME__:relationship",
+            "multi:__INSTANCE_NAME__:token_attr"])
         self.assertEqual(multiApplyAPIDef.GetPropertyNames(), [
             "multi:__INSTANCE_NAME__:bool_attr", 
             "multi:__INSTANCE_NAME__:relationship",
@@ -143,17 +192,21 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         self.assertTrue(primDef)
         self.assertEqual(primDef.GetAppliedAPISchemas(), [
             "TestSingleApplyAPI", "TestMultiApplyAPI:builtin", "TestComposeMetadataAPI"])
-        self.assertEqual(sorted(primDef.GetPropertyNames()), [
-            "compose:bool_attr", 
-            "compose:relationship", 
-            "compose:token_attr", 
-            "multi:builtin:bool_attr", 
-            "multi:builtin:relationship",
-            "multi:builtin:token_attr", 
-            "single:bool_attr",
+
+        # Verify that the list of property names from the prim definition 
+        # respects property order.
+        self.assertEqual(primDef.GetPropertyNames(), [
             "single:relationship", 
             "single:token_attr", 
-            "testAttr", 
+            "single:bool_attr",
+            "compose:relationship", 
+            "compose:token_attr",
+            "compose:bool_attr", 
+            "multi:builtin:bool_attr", 
+            "multi:builtin:relationship",
+            "multi:builtin:token_attr",
+            "single:no_fallback",
+            "testAttr",
             "testRel"])
         # Note that prim def documentation does not come from the built-in API
         # schemas.
@@ -289,7 +342,8 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         # come with a property order, which is why they are not in alphabetical order.
         self.assertEqual(untypedPrim.GetPropertyNames(), [
             "single:relationship", "single:token_attr", "single:bool_attr", 
-            "compose:relationship", "compose:token_attr", "compose:bool_attr"])
+            "compose:relationship", "compose:token_attr", "compose:bool_attr",
+            "single:no_fallback"])
         self.assertEqual(untypedPrim.GetAttribute("single:token_attr").Get(), 
                          "bar")
 
@@ -379,23 +433,34 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "compose:bool_attr", 
             "multi:garply:bool_attr", 
             "multi:garply:relationship", 
-            "multi:garply:token_attr"]) 
+            "multi:garply:token_attr",
+            "single:no_fallback"])
 
         # Property fallback comes from TestSingleApplyAPI
         attr = typedPrim.GetAttribute("single:token_attr")
         self.assertEqual(attr.Get(), "bar")
+        self.assertEqual(attr.GetFallbackValue(), "bar")
         self.assertEqual(attr.GetResolveInfo().GetSource(), 
                          Usd.ResolveInfoSourceFallback)
         # Property fallback comes from TestMultiApplyAPI
         attr = typedPrim.GetAttribute("multi:garply:bool_attr")
+        self.assertEqual(attr.GetFallbackValue(), True)
         self.assertEqual(attr.Get(), True)
         self.assertEqual(attr.GetResolveInfo().GetSource(), 
                          Usd.ResolveInfoSourceFallback)
         # Property fallback comes from TestTypedSchema
         attr = typedPrim.GetAttribute("testAttr")
         self.assertEqual(attr.Get(), "foo")
+        self.assertEqual(attr.GetFallbackValue(), "foo")
         self.assertEqual(attr.GetResolveInfo().GetSource(), 
                          Usd.ResolveInfoSourceFallback)
+
+        # No fallback for this property
+        attr = typedPrim.GetAttribute("single:no_fallback")
+        self.assertIsNone(attr.GetFallbackValue())
+        self.assertIsNone(attr.Get())
+        self.assertEqual(attr.GetResolveInfo().GetSource(),
+                         Usd.ResolveInfoSourceNone)
 
         # Metadata "hidden" has a fallback value defined in TestTypedSchema. It
         # will be returned by GetMetadata and GetAllMetadata but will return 
@@ -443,6 +508,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "multi:builtin:bool_attr", 
             "multi:builtin:relationship",
             "multi:builtin:token_attr", 
+            "single:no_fallback",
             "testAttr", 
             "testRel"])
 
@@ -488,28 +554,41 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
                 "multi:garply:bool_attr", 
                 "multi:garply:relationship", 
                 "multi:garply:token_attr", 
+                "single:no_fallback",
                 "testAttr", 
                 "testRel"])
 
             # Property fallback comes from TestSingleApplyAPI
             attr = prim.GetAttribute("single:token_attr")
             self.assertEqual(attr.Get(), "bar")
+            attrQuery = Usd.AttributeQuery(attr)
+            self.assertEqual(attr.GetFallbackValue(), "bar")
+            self.assertEqual(attrQuery.GetFallbackValue(), "bar")
             self.assertEqual(attr.GetResolveInfo().GetSource(), 
                             Usd.ResolveInfoSourceFallback)
             # Property fallback comes from TestMultiApplyAPI
             attr = prim.GetAttribute("multi:garply:bool_attr")
             self.assertEqual(attr.Get(), True)
+            attrQuery = Usd.AttributeQuery(attr)
+            self.assertEqual(attr.GetFallbackValue(), True)
+            self.assertEqual(attrQuery.GetFallbackValue(), True)
             self.assertEqual(attr.GetResolveInfo().GetSource(), 
                             Usd.ResolveInfoSourceFallback)
             # Property fallback actually comes from TestWithBuiltinAppliedSchema as
             # the typed schema overrides this property from its built-in API schema.
             attr = prim.GetAttribute("multi:builtin:bool_attr")
             self.assertEqual(attr.Get(), False)
+            attrQuery = Usd.AttributeQuery(attr)
+            self.assertEqual(attr.GetFallbackValue(), False)
+            self.assertEqual(attrQuery.GetFallbackValue(), False)
             self.assertEqual(attr.GetResolveInfo().GetSource(), 
                             Usd.ResolveInfoSourceFallback)
             # Property fallback comes from TestWithBuiltinAppliedSchema
             attr = prim.GetAttribute("testAttr")
             self.assertEqual(attr.Get(), "foo")
+            attrQuery = Usd.AttributeQuery(attr)
+            self.assertEqual(attr.GetFallbackValue(), "foo")
+            self.assertEqual(attrQuery.GetFallbackValue(), "foo")
             self.assertEqual(attr.GetResolveInfo().GetSource(), 
                             Usd.ResolveInfoSourceFallback)
 
@@ -603,6 +682,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "multi:builtin:bool_attr", 
             "multi:builtin:relationship",
             "multi:builtin:token_attr", 
+            "single:no_fallback", 
             "testAttr", 
             "testRel"])
 
@@ -630,6 +710,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "compose:relationship", 
             "compose:token_attr", 
             "compose:bool_attr", 
+            "single:no_fallback", 
             "testAttr", 
             "testRel"])
 
@@ -659,6 +740,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "compose:relationship", 
             "compose:token_attr", 
             "compose:bool_attr", 
+            "single:no_fallback", 
             "testAttr", 
             "testRel"])
         
@@ -703,6 +785,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "compose:relationship", 
             "compose:token_attr", 
             "compose:bool_attr", 
+            "single:no_fallback",
             "testAttr", 
             "testRel"])
 
@@ -1035,6 +1118,38 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "/Prim4", "TestDerivedTypedSchemaForAutoApplyConcreteBase")
         prim5 = stage.DefinePrim(
             "/Prim5", "TestDerivedTypedSchemaForAutoApplyAbstractBase")
+        prim6 = stage.DefinePrim(
+            "/Prim6")
+        # Prim with TestAPISchemaForCanOnlyApplyToAPI applied to it. This API
+        # schema should allow TestSingleCanApplyAPI to be applied to this prim.
+        prim6.ApplyAPI(self.APISchemaForCanOnlyApplyToAPIType)
+        prim7 = stage.DefinePrim(
+            "/Prim7")
+        # Prim with TestMultiAPISchemaForCanOnlyApplyToAPI applied to it. This
+        # API schema should allow TestSingleCanApplyAPI to be applied to this
+        # prim, but not TestMultiCanApplyAPI since the latter allows only a
+        # specific instance name for TestMultiAPISchemaForCanOnlyApplyToAPI to
+        # be applied to it.
+        prim7.ApplyAPI(self.MultiAPISchemaForCanOnlyApplyToAPIType, 
+                       "anyInstanceName")
+        prim8 = stage.DefinePrim(
+            "/Prim8")
+        # Prim with TestMultiAPISchemaForCanOnlyApplyToAPI applied to it, with
+        # specificInstanceName as the instance name. This API schema should
+        # allow TestSingleCanApplyAPI to be applied to this prim, and also allow
+        # TestMultiCanApplyAPI to be applied to this prim as it has the
+        # specificInstanceName instance name.
+        prim8.ApplyAPI(self.MultiAPISchemaForCanOnlyApplyToAPIType,
+                       "specificInstanceName")
+        prim9 = stage.DefinePrim(
+            "/Prim9")
+        # Prim with TestMultiAPISchemaForCanOnlyApplyToAPI applied to it, with
+        # foo as the instance name. This API schema should
+        # allow TestSingleCanApplyAPI to be applied to this prim, and also allow
+        # TestMultiCanApplyAPI:foo (but not other instances) to be applied to 
+        # this prim as it has the foo instance name.
+        prim9.ApplyAPI(self.MultiAPISchemaForCanOnlyApplyToAPIType,
+                       "foo")
 
         # Single apply schema with no specified "apiSchemaCanOnlyApplyTo" 
         # metadata. Can apply to all prims.
@@ -1045,6 +1160,19 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         self.assertTrue(prim3.CanApplyAPI(self.SingleApplyAPIType))
         self.assertTrue(prim4.CanApplyAPI(self.SingleApplyAPIType))
         self.assertTrue(prim5.CanApplyAPI(self.SingleApplyAPIType))
+
+        # Following should be allowed as TestAPISchemaForCanOnlyApplyToAPI is
+        # applied to prim6.
+        self.assertTrue(prim6.CanApplyAPI(self.SingleApplyAPIType))
+        # Following should be allowed as TestMultiAPISchemaForCanOnlyApplyToAPI 
+        # is applied to prim7 irrespective of the instance name.
+        self.assertTrue(prim7.CanApplyAPI(self.SingleApplyAPIType))
+        # Following should be allowed as TestMultiAPISchemaForCanOnlyApplyToAPI 
+        # is applied to prim8 irrespective of the instance name.
+        self.assertTrue(prim8.CanApplyAPI(self.SingleApplyAPIType))
+        # Following should be allowed as TestMultiAPISchemaForCanOnlyApplyToAPI 
+        # is applied to prim9 irrespective of the instance name.
+        self.assertTrue(prim9.CanApplyAPI(self.SingleApplyAPIType))
 
         # Multiple apply schema with no specified "apiSchemaCanOnlyApplyTo" 
         # metadata and no "allowedInstanceNames". Can apply to all prims with 
@@ -1059,6 +1187,28 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         self.assertTrue(prim3.CanApplyAPI(self.MultiApplyAPIType, "foo"))
         self.assertTrue(prim4.CanApplyAPI(self.MultiApplyAPIType, "foo"))
         self.assertTrue(prim5.CanApplyAPI(self.MultiApplyAPIType, "foo"))
+
+        # Following shouldn't be allowed as TestSingleCanApplyAPI (which is what
+        # prim6 has applied) is not in the "apiSchemaCanOnlyApplyTo" list for 
+        # TestMultiCanApplyAPI.
+        self.assertFalse(prim6.CanApplyAPI(self.MultiCanApplyAPIType, "baz"))
+        # Following shouldn't be allowed as TestMultiCanApplyAPI:anyInstanceName
+        # (which is what prim7 has applied) is not in the
+        # "apiSchemaCanOnlyApplyTo" list for TestMultiCanApplyAPI.
+        self.assertFalse(prim7.CanApplyAPI(self.MultiCanApplyAPIType, "baz"))
+        # Following should be allowed as
+        # TestMultiCanApplyAPI:specificInstanceName (which is what prim8 has
+        # applied) is in the "apiSchemaCanOnlyApplyTo" list for
+        # TestMultiCanApplyAPI.
+        self.assertTrue(prim8.CanApplyAPI(self.MultiCanApplyAPIType, "baz"))
+        # Following shouldn't be allowed as TestMultiCanApplyAPI:bar doesn't
+        # list TestMultiAPISchemaForCanOnlyApplyToAPI:specificInstanceName in
+        # its "apiSchemaCanOnlyApplyTo" list, which is what prim8 has applied.
+        self.assertFalse(prim8.CanApplyAPI(self.MultiCanApplyAPIType, "bar"))
+        # Following should be allowed as TestMultiCanApplyAPI:foo lists
+        # TestMultiAPISchemaForCanOnlyApplyToAPI:foo in its 
+        # "apiSchemaCanOnlyApplyTo" list, which is what prim9 has applied.
+        self.assertTrue(prim9.CanApplyAPI(self.MultiCanApplyAPIType, "foo"))
 
         self.assertEqual(Usd.SchemaRegistry.GetAPISchemaCanOnlyApplyToTypeNames(
             "TestMultiApplyAPI", "bar"), [])
@@ -1124,7 +1274,9 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         self.assertEqual(Usd.SchemaRegistry.GetAPISchemaCanOnlyApplyToTypeNames(
             "TestSingleCanApplyAPI"), 
             ["TestTypedSchemaForAutoApply", 
-             "TestTypedSchemaForAutoApplyConcreteBase"])
+             "TestTypedSchemaForAutoApplyConcreteBase",
+             "TestAPISchemaForCanOnlyApplyToAPI",
+             "TestMultiAPISchemaForCanOnlyApplyToAPI"])
         self.assertFalse(prim.CanApplyAPI(self.SingleCanApplyAPIType))
         self.assertFalse(prim2.CanApplyAPI(self.SingleCanApplyAPIType))
         self.assertTrue(prim3.CanApplyAPI(self.SingleCanApplyAPIType))
@@ -1158,7 +1310,8 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         self.assertEqual(Usd.SchemaRegistry.GetAPISchemaCanOnlyApplyToTypeNames(
             "TestMultiCanApplyAPI", "baz"), 
             ["TestTypedSchemaForAutoApply", 
-             "TestTypedSchemaForAutoApplyAbstractBase"])
+             "TestTypedSchemaForAutoApplyAbstractBase",
+             "TestMultiAPISchemaForCanOnlyApplyToAPI:specificInstanceName"])
         self.assertEqual(
             Usd.SchemaRegistry.GetAPISchemaCanOnlyApplyToTypeNames(
                 "TestMultiCanApplyAPI", "baz"), 
@@ -1180,7 +1333,8 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         self.assertEqual(Usd.SchemaRegistry.GetAPISchemaCanOnlyApplyToTypeNames(
             "TestMultiCanApplyAPI", "foo"), 
             ["TestTypedSchemaForAutoApply", 
-             "TestTypedSchemaForAutoApplyConcreteBase"])
+             "TestTypedSchemaForAutoApplyConcreteBase",
+             "TestMultiAPISchemaForCanOnlyApplyToAPI:foo"])
         self.assertNotEqual(
             Usd.SchemaRegistry.GetAPISchemaCanOnlyApplyToTypeNames(
                 "TestMultiCanApplyAPI", "foo"), 
@@ -1244,7 +1398,8 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(result.whyNot, 
                          "API schema 'TestMultiCanApplyAPI:bar' can only be "
-                         "applied to prims of the following types: "
+                         "applied to prims that are of following type, or "
+                         "have following API schema applied: "
                          "TestTypedSchemaForAutoApplyAbstractBase, "
                          "TestTypedSchemaForAutoApplyConcreteBase.")
 
@@ -1306,7 +1461,8 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             # Properties from TestMultiApplyAPI:bar
             "multi:bar:bool_attr", 
             "multi:bar:relationship", 
-            "multi:bar:token_attr"]
+            "multi:bar:token_attr",
+            "single:no_fallback"]
         self.assertEqual(innerSinglePrim.GetPropertyNames(), expectedPropNames)
 
         # Verify that the attribute fallback values come from the API schemas
@@ -1384,7 +1540,8 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             # Properties from TestNestedOuterSingleApplyAPI
             "outerSingle:int_attr",
             "outerSingle:relationship",
-            "outerSingle:token_attr"]
+            "outerSingle:token_attr",
+            "single:no_fallback"]
         self.assertEqual(outerSinglePrim.GetPropertyNames(), expectedPropNames)
 
         # Verify that the attribute fallback values come from the API schemas
@@ -2222,6 +2379,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "outerSingle:int_attr",
             "outerSingle:relationship",
             "outerSingle:token_attr",
+            "single:no_fallback",
             # Properties from the prim type TestWithBuiltinNestedAppliedSchema
             "testAttr",
             "testRel"]
@@ -2296,6 +2454,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "multi:builtin:bool_attr",
             "multi:builtin:relationship",
             "multi:builtin:token_attr",
+            "single:no_fallback",
             "testAttr",
             "testRel"])
 
@@ -2357,6 +2516,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "multi:foo:bool_attr",
             "multi:foo:relationship",
             "multi:foo:token_attr",
+            "single:no_fallback",
             "testAttr",
             "testRel"])
 
@@ -2418,6 +2578,7 @@ class TestUsdAppliedAPISchemas(unittest.TestCase):
             "multi:foo:bool_attr",
             "multi:foo:relationship",
             "multi:foo:token_attr",
+            "single:no_fallback",
             "testAttr",
             "testRel"])
 

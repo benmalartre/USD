@@ -11,6 +11,7 @@
 #include "pxr/exec/vdf/mask.h"
 #include "pxr/exec/vdf/typedVector.h"
 #include "pxr/exec/vdf/vectorData.h"
+#include "pxr/exec/vdf/vectorIterator.h"
 
 #include "pxr/base/tf/errorMark.h"
 #include "pxr/base/tf/smallVector.h"
@@ -205,6 +206,12 @@ static bool TestSingleElement()
     TF_AXIOM(v.GetReadAccessor<string>()[0] != a);
     ASSERT_EQ(v.GetReadAccessor<string>()[0], b);
 
+    VdfVectorIterator it = v.GetIterator<string>();
+    TF_AXIOM(!it.IsAtEnd());
+    ASSERT_EQ(*it, b);
+    ++it;
+    TF_AXIOM(it.IsAtEnd());
+
     return true;
 }
 
@@ -245,6 +252,14 @@ static bool TestDenseVector()
     for(size_t i=0; i<access.GetNumValues(); i++) {
         ASSERT_EQ(access[i], vec[i]);
     }
+
+    // Test vector iteration
+    VdfVectorIterator it = v.GetIterator<string>();
+    for (size_t i=0; i<vec.size(); ++it, ++i) {
+        TF_AXIOM(!it.IsAtEnd());
+        ASSERT_EQ(*it, vec[i]);
+    }
+    TF_AXIOM(it.IsAtEnd());
 
     return true;
 }
@@ -287,6 +302,13 @@ static bool TestSparseVector()
             ASSERT_EQ(access[i], vec[i]);
         }
     }
+
+    // Test vector iteration
+    VdfVectorIterator it = v.GetIterator<string>();
+    TF_AXIOM(!it.IsAtEnd());
+    ASSERT_EQ(*it, vec[1]);
+    ++it;
+    TF_AXIOM(it.IsAtEnd());
 
     return true;
 }
@@ -338,6 +360,59 @@ static bool TestCompressedVector()
     ASSERT_EQ(array.size(), 2);
     ASSERT_EQ(array[0], "3");
     ASSERT_EQ(array[1], "4");
+
+    // Test vector iteration
+    {
+        VdfVectorIterator it = v.GetIterator<string>();
+        for (const char *s : {"1", "3", "4", "1499"}) {
+            TF_AXIOM(!it.IsAtEnd());
+            ASSERT_EQ(*it, s);
+            ++it;
+        }
+        TF_AXIOM(it.IsAtEnd());
+    }
+
+    // Test AdvanceTo
+    {
+        VdfVectorIterator it = v.GetIterator<string>();
+        TF_AXIOM(!it.AdvanceTo(2));
+        ASSERT_EQ(*it, "3");
+        TF_AXIOM(it.AdvanceTo(1499));
+        ASSERT_EQ(*it, "1499");
+        TF_AXIOM(!it.AdvanceTo(1500));
+        TF_AXIOM(it.IsAtEnd());
+    }
+
+    return true;
+}
+
+static bool TestBoxedVector()
+{
+    TRACE_FUNCTION();
+
+    VdfTypedVector<int> emptyBoxedVec;
+    emptyBoxedVec.Set(Vdf_BoxedContainer<int>{});
+
+    // A boxed vector is never empty because emptiness is based on the size,
+    // which is always 1.
+    TF_AXIOM(!emptyBoxedVec.IsEmpty());
+    ASSERT_EQ(emptyBoxedVec.GetSize(), 1);
+    ASSERT_EQ(emptyBoxedVec.GetNumStoredElements(), 0);
+
+    VdfTypedVector<int> boxedVec;
+    const unsigned int size = 10;
+    Vdf_BoxedContainer<int> source(size);
+    for (unsigned int i=0; i<size; ++i) {
+        source[i] = i;
+    }
+    boxedVec.Set(source);
+
+    TF_AXIOM(!boxedVec.IsEmpty());
+    ASSERT_EQ(boxedVec.GetSize(), 1);
+    ASSERT_EQ(boxedVec.GetNumStoredElements(), 1);
+    for (unsigned int i=0; i<size; ++i) {
+        ASSERT_EQ(boxedVec.GetReadAccessor<int>()[i], static_cast<int>(i));
+    }
 
     return true;
 }
@@ -2205,6 +2280,33 @@ TestConstructWithSize()
     return true;
 }
 
+static bool
+TestClear()
+{
+    {
+        auto empty = VdfTypedVector<int>::CreateWithSize(0);
+        empty.Clear();
+        TF_AXIOM(empty.Holds<int>());
+        TF_AXIOM(empty.IsEmpty());
+    }
+
+    {
+        auto single = VdfTypedVector<int>::CreateWithSize(1);
+        single.Clear();
+        TF_AXIOM(single.Holds<int>());
+        ASSERT_EQ(single.GetSize(), 0);
+    }
+
+    {
+        auto many = VdfTypedVector<int>::CreateWithSize(3);
+        many.Clear();
+        TF_AXIOM(many.Holds<int>());
+        ASSERT_EQ(many.GetSize(), 0);
+    }
+
+    return true;
+}
+
 // -----------------------------------------------------------------------------
 // -----------------------------------------------------------------------------
 // -----------------------------------------------------------------------------
@@ -2226,6 +2328,7 @@ static Tests tests[] =
     { TestDenseVector,           "TestDenseVector"           },
     { TestSparseVector,          "TestSparseVector"          },
     { TestCompressedVector,      "TestCompressedVector"      },
+    { TestBoxedVector,           "TestBoxedVector"           },
     { TestSharedVector,          "TestSharedVector"          },
     { TestAssignmentOperator,    "TestAssignmentOperator"    },
     { TestTyping,                "TestTyping"                },
@@ -2238,8 +2341,7 @@ static Tests tests[] =
     { TestVectorMerge,           "TestVectorMerge"           },
     { TestDebugPrint,            "TestDebugPrint"            },
     { TestConstructWithSize,     "TestConstructWithSize"     },
-
-    NULL
+    { TestClear,                 "TestClear"                 },
 };
 
 
@@ -2258,11 +2360,11 @@ main(int argc, char **argv)
         // Run through all the registered tests, and if any of them fail
         // fail the whole test.
 
-        for(int i = 0; tests[i].func; ++i)
+        for (const auto& [func, name] : tests)
         {
-            printf("*** %s\n", tests[i].name);
+            printf("*** %s\n", name);
 
-            if (!tests[i].func())
+            if (!func())
                 printf("> failed...\n"),
                 res = -1;
             else

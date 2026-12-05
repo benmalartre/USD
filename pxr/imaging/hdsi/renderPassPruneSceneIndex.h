@@ -9,8 +9,11 @@
 #include "pxr/pxr.h"
 #if PXR_VERSION >= 2408
 #include "pxr/imaging/hd/collectionExpressionEvaluator.h"
+#include "pxr/imaging/hd/collectionPredicateLibrary.h"
 #include "pxr/imaging/hd/filteringSceneIndex.h"
 #include "pxr/imaging/hdsi/api.h"
+#include "pxr/usd/sdf/pathTable.h"
+#include <mutex>
 #include <optional>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -27,6 +30,16 @@ class HdsiRenderPassPruneSceneIndex :
     public HdSingleInputFilteringSceneIndexBase
 {
 public:
+    // New signature that takes a predicate library to use for evaluating
+    // the collection path expressions.
+    HDSI_API
+    static HdsiRenderPassPruneSceneIndexRefPtr
+    New(const HdSceneIndexBaseRefPtr& inputSceneIndex,
+        const HdCollectionPredicateLibrary &predicateLibrary);
+
+    /// \deprecated
+    /// Legacy signature that does not take a predicate library. This will
+    /// use an empty predicate library.
     HDSI_API
     static HdsiRenderPassPruneSceneIndexRefPtr
     New(const HdSceneIndexBaseRefPtr& inputSceneIndex);
@@ -39,7 +52,9 @@ public:
 protected:
     HDSI_API
     HdsiRenderPassPruneSceneIndex(
-        const HdSceneIndexBaseRefPtr& inputSceneIndex);
+        const HdSceneIndexBaseRefPtr& inputSceneIndex,
+        const HdCollectionPredicateLibrary &predicateLibrary);
+
     HDSI_API
     ~HdsiRenderPassPruneSceneIndex() override;
 
@@ -76,11 +91,21 @@ private:
         HdSceneIndexObserver::AddedPrimEntries *addedEntries,
         HdSceneIndexObserver::RemovedPrimEntries *removedEntries);
 
+    HdCollectionPredicateLibrary _predicateLibrary;
+
     // Prune state for the active render pass.
     _RenderPassPruneState _activeRenderPass;
 
     // Flag used to track the first time prims have been added.
     bool _hasPopulated = false;
+
+    // Maps each instance location path to the set of instancer paths that
+    // reference it. Populated lazily in GetPrim() and used to find only the
+    // instancers affected by a prune change (via FindSubtreeRange), rather
+    // than dirtying all known instancers.
+    using InstanceToInstancerMap = SdfPathTable<SdfPathSet>;
+    mutable InstanceToInstancerMap _instanceToInstancerMap;
+    mutable std::mutex _instancerMutex;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

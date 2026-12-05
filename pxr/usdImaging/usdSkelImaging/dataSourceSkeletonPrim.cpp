@@ -30,7 +30,8 @@ _GetPropertyMappings()
                  /* includeInherited = */ false)) {
         result.push_back(
             UsdImagingDataSourceMapped::AttributeMapping{
-                usdName, HdDataSourceLocator(usdName) });
+                { usdName, HdDataSourceLocator(usdName) }
+            });
     }
 
     return result;
@@ -100,7 +101,7 @@ UsdSkelImagingDataSourceSkeletonPrim::Get(const TfToken & name)
                         HdRenderTagTokens->guide))
                 .Build();
 
-        return HdOverlayContainerDataSource::OverlayedContainerDataSources(
+        return HdCreateOverlayContainerDataSource(
             // Authored opinion about purpose overrides default.
             HdContainerDataSource::Cast(result),
             purposeSchemaDataSource);

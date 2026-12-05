@@ -102,8 +102,7 @@ UsdAttribute::GetBracketingTimeSamples(double desiredTime,
                                        bool* hasTimeSamples) const
 {
     return _GetStage()->_GetBracketingTimeSamples(
-        *this, desiredTime, /*requireAuthored*/ false,
-        lower, upper, hasTimeSamples);
+        *this, desiredTime, lower, upper, hasTimeSamples);
 }
 
 bool
@@ -190,9 +189,15 @@ UsdAttribute::HasValue() const
 bool
 UsdAttribute::HasFallbackValue() const
 {
+    return GetFallbackValue(nullptr);
+}
+
+bool
+UsdAttribute::GetFallbackValue(VtValue* value) const
+{
     UsdPrimDefinition::Attribute attrDef =
         _GetStage()->_GetSchemaAttribute(*this);
-    return attrDef && attrDef.GetFallbackValue<VtValue>(nullptr);
+    return attrDef && attrDef.GetFallbackValue<VtValue>(value);
 }
 
 bool 
@@ -205,7 +210,8 @@ template <typename T>
 bool 
 UsdAttribute::_Get(T* value, UsdTimeCode time) const 
 {
-    return _GetStage()->_GetValue(time, *this, value);
+    SdfAbstractDataTypedValue<T> av(value);
+    return _GetStage()->_GetValue(time, *this, &av);
 }
 
 bool 
@@ -259,33 +265,46 @@ UsdAttribute::Set(const VtValue& value, UsdTimeCode time) const
 bool
 UsdAttribute::HasSpline() const
 {
-    UsdResolveInfo resolveInfo = GetResolveInfo();
-    return resolveInfo.GetSource() == UsdResolveInfoSourceSpline;
+    return _GetStage()->_HasSpline(*this);
 }
 
 TsSpline
 UsdAttribute::GetSpline() const
 {
-    UsdResolveInfo resolveInfo = GetResolveInfo();
-    if (resolveInfo.GetSource() == UsdResolveInfoSourceSpline) {
-        // Don't return resolveInfo._spline directly because we need
-        // to compute layer offsets
-        TsSpline spline;
-        _GetStage()->_GetMetadata(
-            *this,                 // read a field in our attribute spec
-            SdfFieldKeys->Spline,  // read the Spline field
-            TfToken(),             // not a dict field, so no dict key
-            false,                 // want authored opinions only
-            &spline);              // read into this variable
-        return spline;
-    } else {
-        return TsSpline();
-    }
+    TsSpline spline;
+    _GetStage()->_GetSpline(*this, &spline);
+    return spline;
 }
 
 bool
-UsdAttribute::SetSpline(const TsSpline &spline)
+UsdAttribute::SetSpline(const TsSpline &spline) const
 {
+    // Find the attribute's value type.
+    const TfType attrType = _GetStage()->_GetAttributeValueType(*this);
+    if (!attrType) {
+        TF_CODING_ERROR("Spline on attr <%s> not compatible: attribute has no "
+                        "value type", GetPath().GetText());
+        return false;
+    }
+
+    // Verify splines are supported for this value type.
+    if (!TsSpline::IsSupportedValueType(attrType)) {
+        TF_CODING_ERROR("Can't set spline on <%s>: splines are only "
+                        "supported on scalar floating-point attributes",
+                        GetPath().GetText());
+        return false;
+    }
+
+    // Verify a spline of the correct value type has been provided.
+    if (spline.GetValueType() != attrType) {
+        TF_CODING_ERROR("Can't set spline of type '%s' on <%s>, "
+                        "which requires splines of type '%s'",
+                        spline.GetValueType().GetTypeName().c_str(),
+                        GetPath().GetText(),
+                        attrType.GetTypeName().c_str());
+        return false;
+    }
+    
     return _GetStage()->_SetMetadata(
         *this,                 // write a field in our attribute spec
         SdfFieldKeys->Spline,  // write the Spline field
@@ -492,7 +511,9 @@ ARCH_PRAGMA_INSTANTIATION_AFTER_SPECIALIZATION
     template USD_API bool UsdAttribute::_Set(                           \
         const SDF_VALUE_CPP_TYPE(elem)&, UsdTimeCode) const;            \
     template USD_API bool UsdAttribute::_Set(                           \
-        const SDF_VALUE_CPP_ARRAY_TYPE(elem)&, UsdTimeCode) const;
+        const SDF_VALUE_CPP_ARRAY_TYPE(elem)&, UsdTimeCode) const;      \
+    template USD_API bool UsdAttribute::_Set(                           \
+        const SDF_VALUE_CPP_ARRAY_EDIT_TYPE(elem)&, UsdTimeCode) const;
 
 TF_PP_SEQ_FOR_EACH(_INSTANTIATE_GET, ~, SDF_VALUE_TYPES)
 #undef _INSTANTIATE_GET

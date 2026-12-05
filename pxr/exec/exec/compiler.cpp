@@ -37,23 +37,25 @@ Exec_Compiler::Exec_Compiler(
     , _runtime(runtime)
 {}
 
-std::vector<VdfMaskedOutput>
+std::pair<std::vector<VdfMaskedOutput>, std::vector<const EfLeafNode*>>
 Exec_Compiler::Compile(TfSpan<const ExecValueKey> valueKeys)
 {
     TRACE_FUNCTION();
     TfAutoMallocTag tag("Exec", __ARCH_PRETTY_FUNCTION__);
 
     // This begins a new round of compilation.
-    _program->InitializeCompilation();
+    _program->BeginCompilation();
 
-    // Note that the returned vector should always have the same size as
-    // valueKeys.  Any key that failed to compile should yield a null masked
-    // output at the corresponding index in the result.
+    // Note that the returned vectors must have the same size as valueKeys. Any
+    // key that fails to compile should yield a null masked output and a null
+    // leaf node pointer at the corresponding index in the result.
     std::vector<VdfMaskedOutput> leafOutputs(valueKeys.size());
+    std::vector<const EfLeafNode*> leafNodes(valueKeys.size());
 
     // Process requested value keys in parallel and spawn compilation tasks.
     WorkWithScopedDispatcher(
-        [valueKeys, &leafOutputs, &stage = _stage, &program = _program]
+        [valueKeys, &leafOutputs, &leafNodes,
+         &stage = _stage, &program = _program]
         (WorkDispatcher &dispatcher) {
 
         // Compiler state shared between all compilation tasks.
@@ -66,12 +68,12 @@ Exec_Compiler::Compile(TfSpan<const ExecValueKey> valueKeys)
             const auto busyScope = state.GetTaskCycleDetector().NewBusyScope();
 
             WorkParallelForN(valueKeys.size(),
-                [&state, valueKeys, &leafOutputs](size_t b, size_t e) {
+            [&state, valueKeys, &leafOutputs, &leafNodes](size_t b, size_t e) {
                 const auto busyScope =
                     state.GetTaskCycleDetector().NewBusyScope();
                 for (size_t i = b; i != e; ++i) {
                     Exec_CompilationState::NewTask<Exec_LeafCompilationTask>(
-                        state, valueKeys[i], &leafOutputs[i]);
+                        state, valueKeys[i], &leafOutputs[i], &leafNodes[i]);
                 }
             });
 
@@ -101,12 +103,14 @@ Exec_Compiler::Compile(TfSpan<const ExecValueKey> valueKeys)
             TRACE_FUNCTION_SCOPE("waiting for tasks");
             dispatcher.Wait();
         }
+
+        program->EndCompilation(state);
     });
 
-    // All inputs requiring recompilation have been recompiled.
-    _program->ClearInputsRequiringRecompilation();
-
-    {
+    // If compilation was interrupted, we do not clean up any isolated
+    // subnetworks, because they may no longer be isolated after the next round
+    // of compilation.
+    if (!_program->WasInterrupted()) {
         TRACE_FUNCTION_SCOPE("uncompiling isolated subnetwork");
 
         // We hold onto the isolated subnetwork object until we are done
@@ -133,7 +137,7 @@ Exec_Compiler::Compile(TfSpan<const ExecValueKey> valueKeys)
             });
     }
 
-    return leafOutputs;
+    return {std::move(leafOutputs), std::move(leafNodes)};
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

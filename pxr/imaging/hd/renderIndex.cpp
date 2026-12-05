@@ -15,6 +15,7 @@
 #include "pxr/imaging/hd/driver.h"
 #include "pxr/imaging/hd/enums.h"
 #include "pxr/imaging/hd/extComputation.h"
+#include "pxr/imaging/hd/implicitSurface.h"
 #include "pxr/imaging/hd/instancer.h"
 #include "pxr/imaging/hd/legacyGeomSubsetSceneIndex.h"
 #include "pxr/imaging/hd/mesh.h"
@@ -28,6 +29,7 @@
 #include "pxr/imaging/hd/rprim.h"
 #include "pxr/imaging/hd/rprimCollection.h"
 #include "pxr/imaging/hd/sceneDelegate.h"
+#include "pxr/imaging/hd/sceneGlobalsSchema.h"
 #include "pxr/imaging/hd/sceneIndexAdapterSceneDelegate.h"
 #include "pxr/imaging/hd/sceneIndexPluginRegistry.h"
 #include "pxr/imaging/hd/sprim.h"
@@ -51,12 +53,6 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-// \deprecated.
-//
-// Future version will always enable scene index emulation!
-//
-TF_DEFINE_ENV_SETTING(HD_ENABLE_SCENE_INDEX_EMULATION, true,
-                      "Enable scene index emulation in the render index.");
 TF_DEFINE_ENV_SETTING(HD_ENABLE_TERMINAL_CACHING_SCENE_INDEX, false,
                   "Enable terminal HdCachingSceneIndex in the render index.");
 
@@ -68,18 +64,23 @@ TF_DEFINE_PRIVATE_TOKENS(
 
 
 static bool
-_IsEnabledSceneIndexEmulation()
-{
-    static bool enabled = TfGetEnvSetting(HD_ENABLE_SCENE_INDEX_EMULATION);
-    return enabled;
-}
-
-static bool
 _IsEnabledTerminalCachingSceneIndex()
 {
     static bool enabled =
         TfGetEnvSetting(HD_ENABLE_TERMINAL_CACHING_SCENE_INDEX);
     return enabled;
+}
+
+// Returns whether the scene index publishes prim ids.
+//
+// Checks this by using the HdSceneGlobalsSchema.
+static bool
+_SceneIndexHasPrimIds(HdSceneIndexBaseRefPtr const &sceneIndex)
+{
+    return
+        sceneIndex &&
+        HdSceneGlobalsSchema::GetFromSceneIndex(sceneIndex)
+            .GetPrimIdToPath();
 }
 
 // -------------------------------------------------------------------------- //
@@ -144,30 +145,34 @@ private:
 
 // -------------------------------------------------------------------------- //
 
-bool
-HdRenderIndex::IsSceneIndexEmulationEnabled()
-{
-    return _IsEnabledSceneIndexEmulation();
-}
-
 HdRenderIndex::HdRenderIndex(
     HdRenderDelegate *renderDelegate,
     HdDriverVector const& drivers,
     const std::string &instanceName,
     const std::string &appName,
-    HdSceneIndexBaseRefPtr const &terminalSceneIndex)
+    HdSceneIndexBaseRefPtr const &terminalSceneIndex,
+    const bool createFrontendEmulationOnly)
     : _emulationBatchingCtx(std::make_unique<_NoticeBatchingContext>(
         _noticeBatchingTokens->postEmulation))
     , _mergingBatchingCtx(std::make_unique<_NoticeBatchingContext>(
         _noticeBatchingTokens->postMerging))
+    , _rprimPrimIdMap(
+        _SceneIndexHasPrimIds(terminalSceneIndex)
+            // prim ids are read from scene index
+            ? std::nullopt
+            // prim ids are assgined by this render index.
+            : std::make_optional<_RprimPrimIDVector>())
     , _renderDelegate(renderDelegate)
     , _drivers(drivers)
     , _instanceName(instanceName)
     , _rprimDirtyList(*this)
+    , _syncAllDepth(0)
 {
     // Note: HdRenderIndex::New(...) guarantees renderDelegate is non-null.
 
-    _rprimPrimIdMap.reserve(128);
+    if (_rprimPrimIdMap) {
+        _rprimPrimIdMap->reserve(128);
+    }
 
     // Register well-known reprs (to be deprecated).
     static std::once_flag reprsOnce;
@@ -190,50 +195,51 @@ HdRenderIndex::HdRenderIndex(
         _terminalSceneIndex = terminalSceneIndex;
 
         _tracker._SetDisableEmulationAPI(true);
-    } else{
-        // If we need to emulate a scene index we create the 
-        // data structures now.
-        if (_IsEnabledSceneIndexEmulation()) {
-            _emulationSceneIndex = HdLegacyPrimSceneIndex::New();
+    } else {
+        _emulationSceneIndex = HdLegacyPrimSceneIndex::New();
 
-            // The legacy prim scene index holds prims contributed from
-            // upstream scene delegates.  Convert any legacy subsets
-            // to HdGeomSubsetSchema.  Since legacy prims are typically
-            // populated iteratively, use notice batching upstream from
-            // scanning for geom subsets.
-            HdLegacyGeomSubsetSceneIndexRefPtr legacyGeomSubsetSceneIndex =
-                HdLegacyGeomSubsetSceneIndex::New(
-                        _emulationBatchingCtx->Append(_emulationSceneIndex));
+        _tracker._SetTargetSceneIndex(get_pointer(_emulationSceneIndex));
 
-            _mergingSceneIndex = HdMergingSceneIndex::New();
-            _mergingSceneIndex->AddInputScene(
-                    legacyGeomSubsetSceneIndex,
-                    SdfPath::AbsoluteRootPath());
+        // The legacy prim scene index holds prims contributed from
+        // upstream scene delegates.  Convert any legacy subsets
+        // to HdGeomSubsetSchema.  Since legacy prims are typically
+        // populated iteratively, use notice batching upstream from
+        // scanning for geom subsets.
+        _finalEmulationSceneIndex =
+            HdLegacyGeomSubsetSceneIndex::New(
+                _emulationBatchingCtx->Append(_emulationSceneIndex));
 
-            HdSceneIndexBaseRefPtr sceneIndex = _mergingSceneIndex;
-
-            sceneIndex =
-                _mergingBatchingCtx->Append(sceneIndex);
-
-            const std::string &rendererDisplayName =
-                renderDelegate->GetRendererDisplayName();
-
-            if (!rendererDisplayName.empty()) {
-                sceneIndex =
-                    HdSceneIndexPluginRegistry::GetInstance()
-                        .AppendSceneIndicesForRenderer(
-                            rendererDisplayName, sceneIndex,
-                            instanceName, appName);
-            }
-
-            if (_IsEnabledTerminalCachingSceneIndex()) {
-                sceneIndex = HdCachingSceneIndex::New(sceneIndex);
-            }
-
-            _terminalSceneIndex = sceneIndex;
-
-            _tracker._SetTargetSceneIndex(get_pointer(_emulationSceneIndex));
+        if (createFrontendEmulationOnly) {
+            return;
         }
+
+        _mergingSceneIndex = HdMergingSceneIndex::New();
+
+        _mergingSceneIndex->AddInputScene(
+            _finalEmulationSceneIndex,
+            SdfPath::AbsoluteRootPath());
+
+        HdSceneIndexBaseRefPtr sceneIndex = _mergingSceneIndex;
+
+        sceneIndex =
+            _mergingBatchingCtx->Append(sceneIndex);
+
+        const std::string &rendererDisplayName =
+            renderDelegate->GetRendererDisplayName();
+
+        if (!rendererDisplayName.empty()) {
+            sceneIndex =
+                HdSceneIndexPluginRegistry::GetInstance()
+                    .AppendSceneIndicesForRenderer(
+                        rendererDisplayName, sceneIndex,
+                        instanceName, appName);
+        }
+
+        if (_IsEnabledTerminalCachingSceneIndex()) {
+            sceneIndex = HdCachingSceneIndex::New(sceneIndex);
+        }
+
+        _terminalSceneIndex = sceneIndex;
     }
 
     if (_terminalSceneIndex) {
@@ -278,12 +284,11 @@ HdRenderIndex::New(
     // the merging scene index and all the filtering scene indices following
     // the merging scene index.
     return new HdRenderIndex(
-        renderDelegate, drivers, instanceName, appName,
-        /* terminalSceneIndex = */ nullptr);
+        renderDelegate, drivers, instanceName, appName);
 }
 
 HdRenderIndex*
-HdRenderIndex::New(
+HdRenderIndex::NewForBackendEmulation(
     HdRenderDelegate *renderDelegate,
     HdDriverVector const& drivers,
     HdSceneIndexBaseRefPtr const &terminalSceneIndex)
@@ -305,6 +310,28 @@ HdRenderIndex::New(
         terminalSceneIndex);
 }
 
+HdRenderIndex*
+HdRenderIndex::NewForFrontendEmulation(
+    HdRenderDelegate *nullRenderDelegate)
+{
+    if (nullRenderDelegate == nullptr) {
+        TF_CODING_ERROR(
+            "No Null Render Delegate provided to create render index");
+        return nullptr;
+    }
+
+    // Call c'tor so that we construct the emulation scene index,
+    // the merging scene index and all the filtering scene indices following
+    // the merging scene index.
+    return new HdRenderIndex(
+        nullRenderDelegate,
+        /* drivers = */ {},
+        /* instanceName = */ TfToken(),
+        /* appName = */ TfToken(),
+        /* terminalSceneIndex = */ nullptr,
+        /* createFrontendEmulationSceneIndex = */ true);
+}
+
 void
 HdRenderIndex::InsertSceneIndex(
     const HdSceneIndexBaseRefPtr &inputScene,
@@ -313,9 +340,10 @@ HdRenderIndex::InsertSceneIndex(
 {
     TRACE_FUNCTION();
 
-    if (!_IsEnabledSceneIndexEmulation()) {
-        TF_WARN("Unable to add scene index at prefix %s because emulation is off.",
-                scenePathPrefix.GetText());
+    if (!_mergingSceneIndex) {
+        TF_CODING_ERROR(
+            "HdRenderIndex::InsertSceneIndex called but render index was "
+            "constructed given a terminal scene index.");
         return;
     }
 
@@ -348,7 +376,10 @@ HdRenderIndex::RemoveSceneIndex(
 {
     TRACE_FUNCTION();
 
-    if (!_IsEnabledSceneIndexEmulation()) {
+    if (!_mergingSceneIndex) {
+        TF_CODING_ERROR(
+            "HdRenderIndex::RemoveSceneIndex called but render index was "
+            "constructed given a terminal scene index.");
         return;
     }
 
@@ -384,6 +415,12 @@ HdSceneIndexBaseRefPtr
 HdRenderIndex::GetTerminalSceneIndex() const
 {
     return _terminalSceneIndex;
+}
+
+HdSceneIndexBaseRefPtr
+HdRenderIndex::GetEmulationSceneIndex() const
+{
+    return _finalEmulationSceneIndex;
 }
 
 void
@@ -460,8 +497,12 @@ HdRenderIndex::_InsertRprim(TfToken const& typeId,
     // Force an initial "renderTag" sync.  We add the bit here since the
     // render index manages render tags, rather than the rprim implementation.
     _tracker.RprimInserted(rprimId, rprim->GetInitialDirtyBitsMask() |
-                                    HdChangeTracker::DirtyRenderTag);
-    _AllocatePrimId(rprim);
+                                    HdChangeTracker::DirtyRenderTag |
+                                    HdChangeTracker::DirtyPrimID);
+    if (_rprimPrimIdMap) {
+        // Prim ids are assigned by this HdRenderIndex.
+        _AllocatePrimId(rprim);
+    }
 
     _RprimInfo info = {
       sceneDelegate,
@@ -636,7 +677,9 @@ HdRenderIndex::_Clear()
     // Clear Rprims, Rprim IDs, and delegate mappings.
     _rprimMap.clear();
     _rprimIds.Clear();
-    _rprimPrimIdMap.clear();
+    if (_rprimPrimIdMap) {
+        _rprimPrimIdMap->clear();
+    }
 
     // Clear S & B prims
     _sprimIndex.Clear(_tracker, _renderDelegate);
@@ -929,7 +972,17 @@ HdRenderIndex::GetInstanceName() const
         return _instanceName;
     }
 
-    return ArchStringPrintf("%p", (void *)this);
+    // Use the renderer plugin provided display name if available as the
+    // instance name.
+    const std::string &rendererDisplayName =
+        _renderDelegate->GetRendererDisplayName();
+    if (!rendererDisplayName.empty()) {
+        return ArchStringPrintf("Renderer: %s", rendererDisplayName.c_str());
+    }
+
+    // Fallback to the demangled type name.
+    return ArchStringPrintf("Renderer: %s",
+        ArchGetDemangled(typeid(*_renderDelegate)).c_str());
 }
 
 bool
@@ -1061,6 +1114,71 @@ HdRenderIndex::_ConfigureReprs()
                             HdPointsGeomStylePoints);
     HdPoints::ConfigureRepr(HdReprTokens->points,
                             HdPointsGeomStylePoints);
+
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->hull,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStyleSurf,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/false));
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->smoothHull,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStyleSurf,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/false));
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->wire,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStyleRingsOnly,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/true));
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->wireOnSurf,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStyleRingsOnSurf,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/true,
+                                /*forceOpaqueRings=*/false));
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->solidWireOnSurf,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStyleRingsOnSurf,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/true,
+                                /*forceOpaqueRings=*/true));
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->refined,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStyleSurf,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/false));
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->refinedWire,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStyleRingsOnly,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/true));
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->refinedWireOnSurf,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStyleRingsOnSurf,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/true,
+                                /*forceOpaqueRings=*/false));
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->refinedSolidWireOnSurf,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStyleRingsOnSurf,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/true,
+                                /*forceOpaqueRings=*/true));
+    HdImplicitSurface::ConfigureRepr(HdReprTokens->points,
+                            HdImplicitSurfaceReprDesc(
+                                HdImplicitSurfaceGeomStylePoints,
+                                HdCullStyleDontCare,
+                                HdImplicitSurfaceReprDescTokens->surfaceShader,
+                                /*blendWireframeColor=*/false));
 }
 // -------------------------------------------------------------------------- //
 /// \name Draw Item Handling
@@ -1279,27 +1397,38 @@ namespace {
         _CollectionReprSpecVector const &_reprSpecs;
         HdChangeTracker &_tracker;
         HdRenderParam *_renderParam;
+        bool _syncPrimIds;
     public:
         _SyncRPrims( HdSceneDelegate *sceneDelegate,
                      _RprimSyncRequestVector& r,
                      _CollectionReprSpecVector const &reprSpecs,
                      HdChangeTracker &tracker,
-                     HdRenderParam *renderParam)
+                     HdRenderParam *renderParam,
+                     bool syncPrimIds)
          : _sceneDelegate(sceneDelegate)
          , _r(r)
          , _reprSpecs(reprSpecs)
          , _tracker(tracker)
          , _renderParam(renderParam)
+         , _syncPrimIds(syncPrimIds)
         {
         }
 
         void Sync(size_t begin, size_t end)
         {
+            TRACE_FUNCTION_SCOPE("RPrimSync Worker");
             for (size_t i = begin; i < end; ++i)
             {
                 HdRprim &rprim = *_r.rprims[i];
 
                 HdDirtyBits dirtyBits = _r.request.dirtyBits[i];
+
+                if (_syncPrimIds) {
+                    if (dirtyBits & HdChangeTracker::DirtyPrimID) {
+                        rprim.SetPrimId(
+                            _sceneDelegate->GetPrimId(rprim.GetId()));
+                    }
+                }
 
                 TfTokenVector reprsSynced;
                 for (const _CollectionReprSpec& spec : _reprSpecs) {
@@ -1542,11 +1671,32 @@ HdRenderIndex::EnqueueCollectionToSync(HdRprimCollection const &col)
     _collectionsToSync.push_back(col);
 }
 
+// RAII helper to manage scope depth.
+struct _AutoScopeCount {
+    std::atomic<int> *_count;
+    _AutoScopeCount(std::atomic<int> *count) : _count(count) {
+        ++(*_count);
+    }
+    ~_AutoScopeCount() {
+        --(*_count);
+    }
+};
+
+bool
+HdRenderIndex::IsSyncAllInProgress() const
+{
+    return _syncAllDepth.load() > 0;
+}
+
 void
 HdRenderIndex::SyncAll(HdTaskSharedPtrVector *tasks,
                        HdTaskContext *taskContext)
 {
     HD_TRACE_FUNCTION();
+
+    // Track SyncAll() depth.
+    TF_VERIFY(!IsSyncAllInProgress(), "Re-entrant SyncAll() detected");
+    _AutoScopeCount syncAllScope(&_syncAllDepth);
 
     ////////////////////////////////////////////////////////////////////////////
     //
@@ -1554,9 +1704,7 @@ HdRenderIndex::SyncAll(HdTaskSharedPtrVector *tasks,
     // an Update call; run this before legacy Hydra prim sync.
     //
 
-    if (_IsEnabledSceneIndexEmulation()) {
-        _renderDelegate->Update();
-    }
+    _renderDelegate->Update();
 
     //
     ////////////////////////////////////////////////////////////////////////////
@@ -1790,7 +1938,8 @@ HdRenderIndex::SyncAll(HdTaskSharedPtrVector *tasks,
 
             {
                 _SyncRPrims workerState(
-                    sceneDelegate, r, reprSpecs, _tracker, renderParam);
+                    sceneDelegate, r, reprSpecs, _tracker, renderParam,
+                    /* syncPrimIds = */ !_rprimPrimIdMap);
 
                 if (!TfDebug::IsEnabled(HD_DISABLE_MULTITHREADED_RPRIM_SYNC) &&
                     sceneDelegate->IsEnabled(
@@ -1848,12 +1997,17 @@ HdRenderIndex::GetDrivers() const
 void
 HdRenderIndex::_CompactPrimIds()
 {
-    _rprimPrimIdMap.resize(_rprimMap.size());
+    if (!TF_VERIFY(_rprimPrimIdMap)) {
+        return;
+    }
+    _RprimPrimIDVector &rprimPrimIdMap = *_rprimPrimIdMap;
+
+    rprimPrimIdMap.resize(_rprimMap.size());
     int32_t nextPrimId = 0;
     for (const auto &pair : _rprimMap) {
         pair.second.rprim->SetPrimId(nextPrimId);
         _tracker.MarkRprimDirty(pair.first, HdChangeTracker::DirtyPrimID);
-        _rprimPrimIdMap[nextPrimId] = pair.first;
+        rprimPrimIdMap[nextPrimId] = pair.first;
         ++nextPrimId;
     }
 }
@@ -1861,27 +2015,46 @@ HdRenderIndex::_CompactPrimIds()
 void
 HdRenderIndex::_AllocatePrimId(HdRprim *prim)
 {
+    if (!TF_VERIFY(_rprimPrimIdMap)) {
+        return;
+    }
+    _RprimPrimIDVector &rprimPrimIdMap = *_rprimPrimIdMap;
+
     const size_t maxId = (1 << 24) - 1;
-    if (_rprimPrimIdMap.size() > maxId) {
+    if (rprimPrimIdMap.size() > maxId) {
         // We are wrapping around our max prim id.. time to reallocate
         _CompactPrimIds();
         // Make sure we have a valid next id after compacting
-        TF_VERIFY(_rprimPrimIdMap.size() < maxId);
+        TF_VERIFY(rprimPrimIdMap.size() < maxId);
     }
-    int32_t nextPrimId = _rprimPrimIdMap.size();
+    int32_t nextPrimId = rprimPrimIdMap.size();
     prim->SetPrimId(nextPrimId);
     // note: not marking DirtyPrimID here to avoid undesirable variability tracking.
-    _rprimPrimIdMap.push_back(prim->GetId());
+    rprimPrimIdMap.push_back(prim->GetId());
 }
 
 SdfPath
 HdRenderIndex::GetRprimPathFromPrimId(int primId) const
 {
-    if (static_cast<size_t>(primId) >= _rprimPrimIdMap.size()) {
-        return SdfPath();
+    if (_rprimPrimIdMap) {
+        // Prim id's are assigned by this HdRenderIndex.
+        if (static_cast<size_t>(primId) >= _rprimPrimIdMap->size()) {
+            return {};
+        }
+
+        return (*_rprimPrimIdMap)[primId];
+    }
+        
+    const HdPathVectorSchema primPathsDs =
+        HdSceneGlobalsSchema::GetFromSceneIndex(_terminalSceneIndex)
+            .GetPrimIdToPath();
+    HdPathDataSourceHandle const primPathDs =
+        primPathsDs.GetElement(primId);
+    if (!primPathDs) {
+        return {};
     }
 
-    return _rprimPrimIdMap[primId];
+    return primPathDs->GetTypedValue(0.0f);
 }
 
 void
@@ -2008,26 +2181,20 @@ HdRenderIndex::_RemoveInstancerSubtree(const SdfPath &root,
 HdInstancer *
 HdRenderIndex::GetInstancer(SdfPath const &id) const
 {
-    HD_TRACE_FUNCTION();
-    HF_MALLOC_TAG_FUNCTION();
-
-    HdInstancer *instancer = nullptr;
-    TfMapLookup(_instancerMap, id, &instancer);
-
-    return instancer;
+    _InstancerMap::const_iterator it = _instancerMap.find(id);
+    if (it != _instancerMap.end()) {
+        return it->second;
+    }
+    return nullptr;
 }
 
 HdRprim const *
 HdRenderIndex::GetRprim(SdfPath const &id) const
 {
-    HD_TRACE_FUNCTION();
-    HF_MALLOC_TAG_FUNCTION();
-
     _RprimMap::const_iterator it = _rprimMap.find(id);
     if (it != _rprimMap.end()) {
         return it->second.rprim;
     }
-
     return nullptr;
 }
 
@@ -2066,6 +2233,28 @@ HdRenderIndex::GetSceneDelegateForRprim(SdfPath const &id) const
     }
 }
 
+static
+HdSceneDelegate *
+_GetSceneDelegateFromSceneIndex(
+    HdSceneIndexBaseRefPtr const &sceneIndex, const SdfPath &id)
+{
+    if (!sceneIndex) {
+        return nullptr;
+    }
+    const HdSceneIndexPrim prim = sceneIndex->GetPrim(id);
+    if (!prim.dataSource) {
+        return nullptr;
+    }
+    auto ds =
+        HdTypedSampledDataSource<HdSceneDelegate*>::Cast(
+            prim.dataSource->Get(
+                HdSceneIndexEmulationTokens->sceneDelegate));
+    if (!ds) {
+        return nullptr;
+    }
+    return ds->GetTypedValue(0.0f);
+}
+
 bool
 HdRenderIndex::GetSceneDelegateAndInstancerIds(SdfPath const &id,
                                                SdfPath* delegateId,
@@ -2074,45 +2263,38 @@ HdRenderIndex::GetSceneDelegateAndInstancerIds(SdfPath const &id,
     HD_TRACE_FUNCTION();
     HF_MALLOC_TAG_FUNCTION();
 
-    if (!_emulationSceneIndex) {
+    const _RprimMap::const_iterator it = _rprimMap.find(id);
+    if (it == _rprimMap.end()) {
         return false;
     }
 
-    _RprimMap::const_iterator it = _rprimMap.find(id);
-    if (it != _rprimMap.end()) {
-        const _RprimInfo &rprimInfo = it->second;
+    const _RprimInfo &rprimInfo = it->second;
 
-        if (_IsEnabledSceneIndexEmulation()) {
-            // Applications expect this to return the original scene delegate
-            // responsible for inserting the prim at the specified id.
-            // Emulation must provide the same value -- even if it could
-            // potentially expose the scene without downstream scene index
-            // notifications -- or some application assumptions will fail.
-            // No known render delegates make use of this call.
-            HdSceneIndexPrim prim = _emulationSceneIndex->GetPrim(id);
-            if (prim.dataSource) {
-                if (auto ds = HdTypedSampledDataSource<HdSceneDelegate*>::Cast(
-                        prim.dataSource->Get(
-                            HdSceneIndexEmulationTokens->sceneDelegate))) {
-                    HdSceneDelegate *delegate = ds->GetTypedValue(0.0f);
-                    if (delegate) {
-                        *delegateId = delegate->GetDelegateID();
-                    }
-                }
-            } else {
-                // fallback value is the back-end emulation delegate
-                *delegateId = _siSd->GetDelegateID();
-            }
-        } else {
+    if (delegateId) {
+        // Applications expect this to return the original scene delegate
+        // responsible for inserting the prim at the specified id.
+        // Emulation must provide the same value -- even if it could
+        // potentially expose the scene without downstream scene index
+        // notifications -- or some application assumptions will fail.
+        // No known render delegates make use of this call.
+        if (const HdSceneDelegate * const delegate =
+                _GetSceneDelegateFromSceneIndex(_emulationSceneIndex, id)) {
+            *delegateId = delegate->GetDelegateID();
+        } else if (_siSd) {
+            // fallback value is the back-end emulation delegate
+            *delegateId = _siSd->GetDelegateID();
+        } else if (rprimInfo.sceneDelegate) {
             *delegateId  = rprimInfo.sceneDelegate->GetDelegateID();
         }
-
-        *instancerId = rprimInfo.rprim->GetInstancerId();
-
-        return true;
     }
 
-    return false;
+    if (instancerId) {
+        if (rprimInfo.rprim) {
+            *instancerId = rprimInfo.rprim->GetInstancerId();
+        }
+    }
+
+    return true;
 }
 
 void

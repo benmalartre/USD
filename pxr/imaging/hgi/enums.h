@@ -60,6 +60,9 @@ using HgiBits = uint32_t;
 ///   Indirect command buffers are supported</li>
 /// <li>HgiDeviceCapabilitiesBitsRoundPoints:
 ///   Points can be natively rasterized as disks</li>
+/// <li>HgiDeviceCapabilitiesForceEarlyFragmentTest:
+///   Supports enforcing early fragment test(https://www.khronos.org/opengl/wiki/Early_Fragment_Test),
+///   regardless of the body of the shader</li>
 /// </ul>
 /// <li>HgiDeviceCapabilitiesBitsRayTracing:
 ///   The device supports ray tracing</li>
@@ -87,7 +90,8 @@ enum HgiDeviceCapabilitiesBits : HgiBits
     HgiDeviceCapabilitiesBitsIndirectCommandBuffers   = 1 << 17,
     HgiDeviceCapabilitiesBitsRoundPoints              = 1 << 18,
     HgiDeviceCapabilitiesBitsSingleSlotResourceArrays = 1 << 19,
-    HgiDeviceCapabilitiesBitsRayTracing               = 1 << 20,
+    HgiDeviceCapabilitiesForceEarlyFragmentTest       = 1 << 20,
+    HgiDeviceCapabilitiesBitsRayTracing               = 1 << 21,
 };
 
 using HgiDeviceCapabilities = HgiBits;
@@ -304,6 +308,8 @@ enum HgiAttachmentStoreOp
 ///   Vertex attributes.</li>
 /// <li>HgiBufferUsageStorage:
 ///   Shader storage buffer / Argument buffer.</li>
+/// <li>HgiBufferUsageUpload:
+///   Buffer will be used to upload data.</li>
 ///
 /// <li>HgiBufferUsageCustomBitsBegin:
 ///   This bit (and any bit after) can be used to attached custom, backend
@@ -317,14 +323,15 @@ enum HgiBufferUsageBits : HgiBits
     HgiBufferUsageVertex = 1 << 2,
     HgiBufferUsageStorage = 1 << 3,
     HgiBufferUsageIndirect = 1 << 4,
-    HgiBufferUsageAccelerationStructureBuildInputReadOnly = 1 << 5,
-    HgiBufferUsageAccelerationStructureStorage = 1 << 6,
-    HgiBufferUsageShaderDeviceAddress = 1 << 7,
-    HgiBufferUsageShaderBindingTable = 1 << 8,
-    HgiBufferUsageNoTransfer = 1 << 9,
-    HgiBufferUsageRayTracingExtensions = 1 << 10,
+    HgiBufferUsageUpload   = 1 << 5,
+    HgiBufferUsageAccelerationStructureBuildInputReadOnly = 1 << 6,
+    HgiBufferUsageAccelerationStructureStorage = 1 << 7,
+    HgiBufferUsageShaderDeviceAddress = 1 << 8,
+    HgiBufferUsageShaderBindingTable = 1 << 9,
+    HgiBufferUsageNoTransfer = 1 << 10,
+    HgiBufferUsageRayTracingExtensions = 1 << 11,
 
-    HgiBufferUsageCustomBitsBegin = 1 << 11,
+    HgiBufferUsageCustomBitsBegin = 1 << 12,
 };
 using HgiBufferUsage = HgiBits;
 
@@ -352,28 +359,36 @@ using HgiBufferUsage = HgiBits;
 ///   Metal specific stage which computes tess factors
 ///   and modifies user post tess vertex data.</li>
 /// <li>HgiShaderStagePostTessellationVertex:
-///   Metal specific stage which performs tessellation and 
+///   Metal specific stage which performs tessellation and
 ///   vertex processing.</li>
 /// </ul>
 ///
 enum HgiShaderStageBits : HgiBits
 {
-    HgiShaderStageVertex = 1 << 0,
-    HgiShaderStageFragment = 1 << 1,
-    HgiShaderStageCompute = 1 << 2,
-    HgiShaderStageTessellationControl = 1 << 3,
-    HgiShaderStageTessellationEval = 1 << 4,
-    HgiShaderStageGeometry = 1 << 5,
+    HgiShaderStageVertex                  = 1 << 0,
+    HgiShaderStageFragment                = 1 << 1,
+    HgiShaderStageCompute                 = 1 << 2,
+    HgiShaderStageTessellationControl     = 1 << 3,
+    HgiShaderStageTessellationEval        = 1 << 4,
+    HgiShaderStageGeometry                = 1 << 5,
     HgiShaderStagePostTessellationControl = 1 << 6,
-    HgiShaderStagePostTessellationVertex = 1 << 7,
-    HgiShaderStageRayGen = 1 << 8,
-    HgiShaderStageAnyHit = 1 << 9,
-    HgiShaderStageClosestHit = 1 << 10,
-    HgiShaderStageMiss = 1 << 11,
-    HgiShaderStageIntersection = 1 << 12,
-    HgiShaderStageCallable = 1 << 13,
+    HgiShaderStagePostTessellationVertex  = 1 << 7,
+    HgiShaderStageRayGen                  = 1 << 8,
+    HgiShaderStageAnyHit                  = 1 << 9,
+    HgiShaderStageClosestHit              = 1 << 10,
+    HgiShaderStageMiss                    = 1 << 11,
+    HgiShaderStageIntersection            = 1 << 12,
+    HgiShaderStageCallable                = 1 << 13,
+    HgiShaderStageCustomBitsBegin         = 1 << 14,
+    HgiShaderStageAllGraphics             = HgiShaderStageVertex
+                                          | HgiShaderStageFragment
+                                          | HgiShaderStageTessellationControl
+                                          | HgiShaderStageTessellationEval
+                                          | HgiShaderStageGeometry
+                                          | HgiShaderStagePostTessellationControl
+                                          | HgiShaderStagePostTessellationVertex,
+    HgiShaderStageAll                     = 0xFFFFFFFF
 
-    HgiShaderStageCustomBitsBegin        = 1 << 14,
 };
 using HgiShaderStage = HgiBits;
 

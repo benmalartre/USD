@@ -12,7 +12,8 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-class HdStormRendererPlugin final : public HdRendererPlugin {
+class HdStormRendererPlugin final : public HdRendererPlugin
+{
 public:
     HdStormRendererPlugin()          = default;
     virtual ~HdStormRendererPlugin() = default;
@@ -25,8 +26,10 @@ public:
         override;
 
     bool IsSupported(
-        HdRendererCreateArgs const &rendererCreateArgs,
+        const HdRendererCreateArgsSchema &rendererCreateArgs,
         std::string *reasonWhyNot = nullptr) const override;
+
+    HdContainerDataSourceHandle GetSceneIndexCreateArgs() const override;
 
 private:
     HdStormRendererPlugin(const HdStormRendererPlugin &)             = delete;

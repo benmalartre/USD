@@ -560,6 +560,114 @@ class TestUsdPhysicsRigidBodyAPI(unittest.TestCase):
                                 
         self.compare_mass_information(rigidBodyAPI, 1000.0 * 2.0, expectedCoM=Gf.Vec3f(0.0))
 
+    # A collider with physics:collisionEnabled = false is not enabled and
+    # takes no part in simulation, so it must not contribute to the aggregated
+    # mass. A body whose only enabled collider is a unit cube should report the
+    # same mass, center of mass, and inertia as if the disabled collider were
+    # absent.
+    def test_mass_rigid_body_cube_disabled_collider(self):
+        self.setup_scene()
+
+        # top level xform - rigid body
+        self.xform = UsdGeom.Xform.Define(self.stage, "/xform")
+        rigidBodyAPI = UsdPhysics.RigidBodyAPI.Apply(self.xform.GetPrim())
+
+        # Enabled collider cube0 at the origin.
+        self.cube = UsdGeom.Cube.Define(self.stage, "/xform/cube0")
+        self.cube.GetSizeAttr().Set(1.0)
+        UsdPhysics.CollisionAPI.Apply(self.cube.GetPrim())
+
+        # Disabled collider cube1, offset so that if it were (incorrectly)
+        # included it would both change the mass and shift the center of mass.
+        self.cube2 = UsdGeom.Cube.Define(self.stage, "/xform/cube1")
+        self.cube2.GetSizeAttr().Set(1.0)
+        disabledCollisionAPI = UsdPhysics.CollisionAPI.Apply(self.cube2.GetPrim())
+        disabledCollisionAPI.GetCollisionEnabledAttr().Set(False)
+        self.cube2.AddTranslateOp().Set(Gf.Vec3f(0, 0, 4.0))
+
+        self.rigidBodyWorldTransform = UsdGeom.Xformable(self.xform.GetPrim()).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        self.rigidBodyPrim = self.xform.GetPrim()
+
+        # Only the single enabled unit cube (default density 1000) contributes.
+        self.compare_mass_information(rigidBodyAPI, 1000.0, expectedCoM=Gf.Vec3f(0.0), expectedInertia=Gf.Vec3f(166.667))
+
+    # A nested rigid body only forms the root of its own subtree while it is
+    # enabled. A nested body whose physics:rigidBodyEnabled is false takes no
+    # part in simulation and therefore owns no colliders, so the enabled
+    # colliders below it still belong to the nearest enabled body above it and
+    # must still contribute their mass to it. Were the disabled body's subtree
+    # pruned instead, that mass would be attributed to no body at all.
+    def test_mass_rigid_body_disabled_nested_body(self):
+        self.setup_scene()
+
+        # top level xform - enabled rigid body
+        self.xform = UsdGeom.Xform.Define(self.stage, "/xform")
+        rigidBodyAPI = UsdPhysics.RigidBodyAPI.Apply(self.xform.GetPrim())
+
+        # Enabled collider cube0, owned directly by the top level body.
+        self.cube = UsdGeom.Cube.Define(self.stage, "/xform/cube0")
+        self.cube.GetSizeAttr().Set(1.0)
+        UsdPhysics.CollisionAPI.Apply(self.cube.GetPrim())
+        self.cube.AddTranslateOp().Set(Gf.Vec3f(0, 0, -2.0))
+
+        # Disabled nested rigid body, offset from the top level body.
+        disabledBodyXform = UsdGeom.Xform.Define(self.stage, "/xform/disabledBody")
+        disabledBodyAPI = UsdPhysics.RigidBodyAPI.Apply(disabledBodyXform.GetPrim())
+        disabledBodyAPI.GetRigidBodyEnabledAttr().Set(False)
+        disabledBodyXform.AddTranslateOp().Set(Gf.Vec3f(0, 0, 2.0))
+
+        # Enabled collider cube1, below the disabled nested body.
+        self.cube2 = UsdGeom.Cube.Define(self.stage, "/xform/disabledBody/cube1")
+        self.cube2.GetSizeAttr().Set(1.0)
+        UsdPhysics.CollisionAPI.Apply(self.cube2.GetPrim())
+
+        self.rigidBodyWorldTransform = UsdGeom.Xformable(self.xform.GetPrim()).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        self.rigidBodyPrim = self.xform.GetPrim()
+
+        # Both unit cubes (default density 1000) contribute, and they are
+        # placed symmetrically about the top level body's origin. This matches
+        # test_mass_rigid_body_cube_compound, where the same two colliders are
+        # owned directly by the body.
+        self.compare_mass_information(rigidBodyAPI, 1000.0 * 2.0, expectedCoM=Gf.Vec3f(0.0))
+
+    # A disabled nested rigid body must not shadow an enabled body above it for
+    # colliders that sit even deeper in the hierarchy, and an enabled body below
+    # a disabled one must still own its own colliders.
+    def test_mass_rigid_body_disabled_nested_body_deep(self):
+        self.setup_scene()
+
+        # top level xform - enabled rigid body
+        self.xform = UsdGeom.Xform.Define(self.stage, "/xform")
+        rigidBodyAPI = UsdPhysics.RigidBodyAPI.Apply(self.xform.GetPrim())
+
+        # Disabled nested rigid body.
+        disabledBodyXform = UsdGeom.Xform.Define(self.stage, "/xform/disabledBody")
+        disabledBodyAPI = UsdPhysics.RigidBodyAPI.Apply(disabledBodyXform.GetPrim())
+        disabledBodyAPI.GetRigidBodyEnabledAttr().Set(False)
+
+        # Enabled collider nested under an intermediate Xform below the
+        # disabled body, so the traversal has to continue past both.
+        UsdGeom.Xform.Define(self.stage, "/xform/disabledBody/group")
+        self.cube = UsdGeom.Cube.Define(self.stage, "/xform/disabledBody/group/cube0")
+        self.cube.GetSizeAttr().Set(1.0)
+        UsdPhysics.CollisionAPI.Apply(self.cube.GetPrim())
+
+        # An enabled nested body below the disabled one still forms the root of
+        # its own subtree, so its collider belongs to it and not to /xform.
+        enabledBodyXform = UsdGeom.Xform.Define(self.stage, "/xform/disabledBody/enabledBody")
+        UsdPhysics.RigidBodyAPI.Apply(enabledBodyXform.GetPrim())
+        enabledBodyXform.AddTranslateOp().Set(Gf.Vec3f(0, 0, 4.0))
+        self.cube2 = UsdGeom.Cube.Define(self.stage, "/xform/disabledBody/enabledBody/cube1")
+        self.cube2.GetSizeAttr().Set(1.0)
+        UsdPhysics.CollisionAPI.Apply(self.cube2.GetPrim())
+
+        self.rigidBodyWorldTransform = UsdGeom.Xformable(self.xform.GetPrim()).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        self.rigidBodyPrim = self.xform.GetPrim()
+
+        # Only cube0 contributes to /xform: cube1 belongs to the enabled
+        # nested body, whose subtree is still pruned.
+        self.compare_mass_information(rigidBodyAPI, 1000.0, expectedCoM=Gf.Vec3f(0.0), expectedInertia=Gf.Vec3f(166.667))
+
     def test_mass_rigid_body_nested(self):
         self.setup_scene()
 
@@ -594,6 +702,41 @@ class TestUsdPhysicsRigidBodyAPI(unittest.TestCase):
                         
         self.compare_mass_information(
             rigidBodyAPI1, 8000.0, expectedCoM=Gf.Vec3f(0.0))
+
+    # instance proxy collider test - collider comes from an internal reference
+    # on an instanceable prim; the instance proxy must still be found during
+    # mass aggregation.
+    def test_mass_rigid_body_instance_proxy_collider(self):
+        self.setup_scene()
+
+        # Prototype collider authored outside the rigid-body hierarchy.
+        self.stage.OverridePrim("/Prototype_Collisions")
+        cube = UsdGeom.Cube.Define(
+            self.stage, "/Prototype_Collisions/cube")
+        cube.CreateSizeAttr(1.0)
+        UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+
+        # Body with density only; mass is computed from colliders.
+        bodyXform = UsdGeom.Xform.Define(self.stage, "/World/Body")
+        body = bodyXform.GetPrim()
+        rigidBodyAPI = UsdPhysics.RigidBodyAPI.Apply(body)
+        UsdPhysics.MassAPI.Apply(body).CreateDensityAttr().Set(1000.0)
+
+        # Reference the prototype under the body and make it instanceable.
+        collisions = self.stage.DefinePrim("/World/Body/collisions")
+        collisions.GetReferences().AddInternalReference(
+            "/Prototype_Collisions")
+        collisions.SetInstanceable(True)
+
+        self.rigidBodyWorldTransform = \
+            UsdGeom.Xformable(body).ComputeLocalToWorldTransform(
+                Usd.TimeCode.Default())
+        self.rigidBodyPrim = body
+
+        # Expected: same as a unit cube at default density (1000 * 1^3).
+        self.compare_mass_information(
+            rigidBodyAPI, 1000.0, expectedCoM=Gf.Vec3f(0.0),
+            expectedInertia=Gf.Vec3f(166.667))
 
 if __name__ == "__main__":
     unittest.main()

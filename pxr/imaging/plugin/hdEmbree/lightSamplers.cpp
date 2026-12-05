@@ -13,6 +13,8 @@
 #include "pxr/base/gf/vec2f.h"
 #include "pxr/base/gf/vec3f.h"
 
+#include "pxr/imaging/plugin/hdEmbree/pxrPbrt/pbrtUtils.h"
+
 namespace {
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -295,6 +297,26 @@ _SampleCylinder(GfMatrix4f const& xf, GfMatrix3f const& normalXform,
     };
 }
 
+float
+_EvalIES(HdEmbree_LightData const& light, GfVec3f const& wI)
+{
+    HdEmbree_IES const& ies = light.shaping.ies;
+    if (!ies.iesFile.valid()) {
+        // Either none specified or there was an error loading. In either case,
+        // just ignore.
+        return 1.0f;
+    }
+
+    // emission direction in light space
+    GfVec3f wE = light.xformWorldToLight.TransformDir(wI).GetNormalized();
+
+    float theta = _Theta(wE);
+    float phi = _Phi(wE);
+    float norm = ies.normalize ? ies.iesFile.power() : 1.0f;
+
+    return ies.iesFile.eval(theta, phi, ies.angleScale) / norm;
+}
+
 GfVec3f
 _EvalLightBasic(HdEmbree_LightData const& light)
 {
@@ -357,12 +379,100 @@ _EvalAreaLight(HdEmbree_LightData const& light, _ShapeSample const& ss,
     const float thetaOffZ = acosf(cosThetaOffZ);
     Le *= 1.0f - _Smoothstep(thetaOffZ, GfRange1f(thetaSoft, thetaCone));
 
+    // Apply IES
+    Le *= _EvalIES(light, wI);
+
     return HdEmbreeLightSampler::LightSample {
         Le,
         wI,
         dist,
         invPdfW
     };
+}
+
+HdEmbreeLightSampler::LightSample
+_SampleDomeLight(HdEmbree_LightData const& light, GfVec3f const& direction)
+{
+    GfVec3f localDirection = light.xformWorldToLight.TransformDir(direction).GetNormalized();
+    float t = acosf(localDirection[1]) / _pi<float>;
+    float s = atan2f(localDirection[0], localDirection[2]) / (2.0f * _pi<float>);
+    s = 1.0 - fmodf(s+0.5f, 1.0f);
+
+    GfVec3f Li = light.texture.pixels.empty() ?
+        GfVec3f(1.0f)
+        : _SampleLightTexture(light.texture, s, t);
+
+    return HdEmbreeLightSampler::LightSample {
+        Li,
+        direction,
+        std::numeric_limits<float>::max(),
+        4.0f * _pi<float>
+    };
+}
+
+HdEmbreeLightSampler::LightSample
+_EvalDomeLight(HdEmbree_LightData const& light, GfVec3f const& W,
+               float u1, float u2)
+{
+    GfVec3f U, V;
+    GfBuildOrthonormalFrame(W, &U, &V);
+
+    float z = u1;
+    float r = sqrtf(std::max(0.0f, 1.0f - _Sqr(z)));
+    float phi = 2.0f * _pi<float> * u2;
+
+    const GfVec3f wI =
+        (W * z + r * cosf(phi) * U + r * sinf(phi) * V).GetNormalized();
+
+    HdEmbreeLightSampler::LightSample ls = _SampleDomeLight(light, wI);
+    ls.invPdfW = 2.0f * _pi<float>; // We only picked from the hemisphere
+
+    return ls;
+}
+
+HdEmbreeLightSampler::LightSample
+_EvalDistantLight(HdEmbree_LightData const& light, GfVec3f const& position,
+                  float u1, float u2)
+{
+    auto const& distant = std::get<HdEmbree_Distant>(light.lightVariant);
+
+    GfVec3f Le = _EvalLightBasic(light);
+
+    if (distant.halfAngleRadians > 0.0f)
+    {
+        if (light.normalize)
+        {
+            float sinTheta = sinf(distant.halfAngleRadians);
+            Le /= _Sqr(sinTheta) * _pi<float>;
+        }
+
+        // There's an implicit double-negation of the wI direction here
+        GfVec3f localDir = pxr_pbrt::SampleUniformCone(GfVec2f(u1, u2),
+            distant.halfAngleRadians);
+        GfVec3f wI = light.xformLightToWorld.TransformDir(localDir);
+        wI.Normalize();
+
+        return HdEmbreeLightSampler::LightSample {
+            Le,
+            wI,
+            std::numeric_limits<float>::max(),
+            pxr_pbrt::InvUniformConePDF(distant.halfAngleRadians)
+        };
+    }
+    else
+    {
+        // delta case, infinite pdf
+        GfVec3f wI = light.xformLightToWorld.TransformDir(
+            GfVec3f(0.0f, 0.0f, 1.0f));
+        wI.Normalize();
+
+        return HdEmbreeLightSampler::LightSample {
+            Le,
+            wI,
+            std::numeric_limits<float>::max(),
+            1.0f,
+        };
+    }
 }
 
 } // namespace ""
@@ -428,6 +538,11 @@ HdEmbreeLightSampler::LightSample HdEmbreeLightSampler::operator()(
 }
 
 HdEmbreeLightSampler::LightSample HdEmbreeLightSampler::operator()(
+        HdEmbree_Distant const& distant) {
+    return _EvalDistantLight(_lightData, _hitPosition, _u1, _u2);
+}
+
+HdEmbreeLightSampler::LightSample HdEmbreeLightSampler::operator()(
         HdEmbree_Cylinder const& cylinder) {
     _ShapeSample shapeSample = _SampleCylinder(
             _lightData.xformLightToWorld,
@@ -437,6 +552,11 @@ HdEmbreeLightSampler::LightSample HdEmbreeLightSampler::operator()(
             _u1,
             _u2);
     return _EvalAreaLight(_lightData, shapeSample, _hitPosition);
+}
+
+HdEmbreeLightSampler::LightSample HdEmbreeLightSampler::operator()(
+        HdEmbree_Dome const& dome) {
+    return _EvalDomeLight(_lightData, _normal, _u1, _u2);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

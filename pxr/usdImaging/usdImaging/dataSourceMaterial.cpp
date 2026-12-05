@@ -65,6 +65,47 @@ _GetRenderContextForShaderOutput(UsdShadeOutput const& output)
     return TfToken();
 }
 
+// For the fixed terminal cases (e.g. light, lightFilter, volumeFilter) there are
+// no output connections to examine for authored renderContexts. Instead,
+// we must examine the nodes for renderContextNodeIdentifiers.
+TfTokenVector
+_CollectRenderContextsFromNodeIdentifiers(
+    UsdPrim const& usdPrim,
+    const TfToken& fixedTerminalName)
+{
+    TRACE_FUNCTION();
+
+    // Always offer the universal render context and the "all nodes"
+    // context.
+    TfTokenVector result = {
+        HdMaterialSchemaTokens->universalRenderContext,
+        HdMaterialSchemaTokens->all
+    };
+
+    // Determine the appropriate suffix for the shaderId property.
+    const std::string shaderIdSuffix =
+        ":" + SdfPath::JoinIdentifier(fixedTerminalName, TfToken("shaderId"));
+
+    // Scan contained prims for renderContexts.
+    for (TfToken const& propName: usdPrim.GetPropertyNames()) {
+        if (!TfStringEndsWith(propName, shaderIdSuffix)) {
+            continue;
+        }
+        // Extract from "{renderContext}:{shaderId}"
+        TfToken renderContext(
+            propName.GetString()
+                .substr(0, propName.size() - shaderIdSuffix.size()));
+        // Accumulate unique renderContext values.
+        // (Note: we expect property names to be unique, but guard against
+        // duplicating the universal or all tokens contexts above.)
+        if (std::find(result.begin(), result.end(),
+                      renderContext) == result.end()) {
+            result.push_back(renderContext);
+        }
+    }
+    return result;
+}
+
 bool
 _Contains(const TfTokenVector &v, const TfToken &t)
 {
@@ -222,6 +263,12 @@ public:
             UsdShadeAttributeType attrType =
                 UsdShadeUtils::GetType(attr.GetName());
             if (attrType == UsdShadeAttributeType::Input) {
+                // Skip UsdUVTextureNode's inputs:sourceColorSpace as this will
+                // be consolidated as the color space on the node's input:file 
+                // parameter
+                if (attr.GetName() == "inputs:sourceColorSpace") {
+                    continue;
+                }
                 const HdDataSourceLocator paramValueLocator(
                     name, HdMaterialNodeParameterSchemaTokens->value);
                 return HdMaterialNodeParameterSchema::Builder()
@@ -230,7 +277,10 @@ public:
                             _sceneIndexPath,
                             _locatorPrefix.Append(paramValueLocator)))
                     .SetColorSpace(
-                        UsdImagingDataSourceAttributeColorSpace::New(attr))
+                        (attr.GetRoleName() == SdfValueRoleNames->Color ||
+                         attr.GetTypeName() == SdfValueTypeNames->Asset)
+                            ? UsdImagingDataSourceAttributeColorSpace::New(attr)
+                            : nullptr)
                     .SetTypeName(
                         UsdImagingDataSourceAttributeTypeName::New(attr))
                     .Build();
@@ -544,12 +594,15 @@ public:
         }
 
         if (name == HdMaterialNodeSchemaTokens->parameters) {
+            const TfToken nodeName = 
+                _RelativePath(_materialPrefix, _shaderNode.GetPath())
+                .GetToken();
             return _UsdImagingDataSourceShadingNodeParameters::New(
                 _shaderNode, _stageGlobals, _sceneIndexPath,
                     _locatorPrefix.IsEmpty()
                         ? _locatorPrefix
                         : _locatorPrefix
-                            .Append(_shaderNode.GetPrim().GetPath().GetToken())
+                            .Append(nodeName)
                             .Append(HdMaterialNodeSchemaTokens->parameters)
                             );
 
@@ -604,37 +657,32 @@ UsdImagingDataSourceMaterial::UsdImagingDataSourceMaterial(
 
 UsdImagingDataSourceMaterial::~UsdImagingDataSourceMaterial()
 {
-    WorkMoveDestroyAsync(_networks);
 }
 
 TfTokenVector 
 UsdImagingDataSourceMaterial::GetNames()
 {
-    TfTokenVector renderContexts;
-
     if (!_fixedTerminalName.IsEmpty()) {
-        // XXX Returns the list of all built network names because Get() will 
-        // build a network for any render context requested if it doesn't exist
-        // (see HYD-3424).
-        for (const auto& network : _networks) {
-            renderContexts.push_back(network.first);
-        }
+        // Fixed terminal materials require scanning the nodes for
+        // shaderId attributes providing a renderContext.
+        return _CollectRenderContextsFromNodeIdentifiers(_usdPrim, _fixedTerminalName);
     }
-    else {
-        for (const UsdShadeOutput &output :
-                 UsdShadeNodeGraph(_usdPrim).GetOutputs()) {
-            const TfToken renderContext = _GetRenderContextForShaderOutput(output);
-            // Only add a renderContext if it has not been added before so
-            // we do not have duplicates (there may be multiple outputs for
-            // the same renderContext).
-            if (!_Contains(renderContexts, renderContext)) {
-                renderContexts.push_back(renderContext);
-            }
-        }
 
-        // Always add the 'all' render context
-        renderContexts.push_back(HdMaterialSchemaTokens->all);
+    TfTokenVector renderContexts;
+    for (const auto& output: UsdShadeNodeGraph(_usdPrim).GetOutputs()) {
+        const TfToken renderContext = _GetRenderContextForShaderOutput(output);
+        // Only add a renderContext if it has not been added before so
+        // we do not have duplicates (there may be multiple outputs for
+        // the same renderContext).
+        if (!_Contains(renderContexts, renderContext)) {
+            renderContexts.push_back(renderContext);
+        }
     }
+
+    // Always add the 'all' render context
+    // This context is provided to support tools that want to
+    // show every node, including disconnected ones.
+    renderContexts.push_back(HdMaterialSchemaTokens->all);
 
     return renderContexts;
 }
@@ -756,6 +804,11 @@ _BuildNetwork(
                     ? locatorPrefix
                     : locatorPrefix.Append(
                         HdMaterialNetworkSchemaTokens->nodes));
+
+    // No nodes found for this renderContext.
+    if (nodeDataSources.empty()) {
+        return nullptr;
+    }
 
     TfTokenVector nodeNames;
     std::vector<HdDataSourceBaseHandle> nodeValues;
@@ -990,34 +1043,27 @@ UsdImagingDataSourceMaterial::Get(const TfToken &name)
 {
     TRACE_FUNCTION();
 
-    const auto it = _networks.find(name);
-
-    if (it != _networks.end()) {
-        return it->second;
-    }
-
-    HdDataSourceBaseHandle networkDs;
-
     // sceneIndexPath and dataSourceLocator are sent along so that discovery
     // of time-varying shader parameters are managed for the hydra material
     // prim and not individual USD shader prims.
-
     if (_fixedTerminalName.IsEmpty()) {
-        networkDs = _BuildMaterial(
+        return _BuildMaterial(
             UsdShadeNodeGraph(_usdPrim), _stageGlobals, name,
             _usdPrim.GetPath(),
             HdMaterialSchema::GetDefaultLocator().Append(name));
     } else {
-        networkDs = _BuildNetwork(
+        // For fixed terminals, only build a network
+        // for render contexts that the prim explicitly supports.
+        if (!_Contains(
+                _CollectRenderContextsFromNodeIdentifiers(_usdPrim, _fixedTerminalName), name)) {
+            return nullptr;
+        }
+        return _BuildNetwork(
             UsdShadeConnectableAPI(_usdPrim),
             _fixedTerminalName, _stageGlobals, name,
             _usdPrim.GetPath(),
             HdMaterialSchema::GetDefaultLocator().Append(name));
     }
-
-
-    _networks[name] = networkDs;
-    return networkDs;
 }
 
 UsdImagingDataSourceMaterialPrim::UsdImagingDataSourceMaterialPrim(

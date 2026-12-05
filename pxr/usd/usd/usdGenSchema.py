@@ -129,6 +129,20 @@ def _SanitizeDoc(doc, leader):
     
     return leader.join([line.lstrip() for line in doc.split('\n')])
 
+def _ConvertDictionaryForJSON(d):
+    """Convert a dictionary from scene description into a Python
+    dict suitable for JSON encoding."""
+
+    result = dict()
+    for k, v in d.items():
+        # Vt.Array must be converted to a regular Python list.
+        if hasattr(v, "_isVtArray"):
+            result[k] = list(v)
+        elif isinstance(v, dict):
+            result[k] = _ConvertDictionaryForJSON(v)
+        else:
+            result[k] = v
+    return result
 
 def _ListOpToList(listOp):
     """Apply listOp to an empty list, yielding a list."""
@@ -341,6 +355,8 @@ class PropInfo(object):
             _GetNameAndGeneratedSchemaPropNameForPropInfo(
                 sdfPropName, classInfo)
 
+        self.tokenId = _MakeValidTokenId(self.name)
+
         # Determine if this property will be an API schema override in the 
         # flattened stage.
         self.isAPISchemaOverride = self.customData.get(
@@ -477,7 +493,7 @@ class MultiApplyPropertyNamespace:
 
     @classmethod
     def Create(cls, prefix, useLiteralIdentifier):
-        return cls(prefix, _MakeValidToken(prefix, useLiteralIdentifier)) \
+        return cls(prefix, _MakeValidTokenId(prefix, useLiteralIdentifier)) \
                if prefix else None
 
 
@@ -588,7 +604,12 @@ class ClassInfo(object):
         # Do not to inherit the type name of parent classes.
         if inherits:
             for path in inherits.GetAddedOrExplicitItems():
-                parentTypeName = parentLayer.GetPrimAtPath(path).typeName
+                parentPrim = parentLayer.GetPrimAtPath(path)
+                if not parentPrim:
+                    raise _GetSchemaDefException(
+                        f"The inherited prim <{path}> is not valid",
+                        sdfPrim.path)
+                parentTypeName = parentPrim.typeName
                 if parentTypeName == self.typeName:
                     self.typeName = ''
 
@@ -1140,10 +1161,7 @@ def _MakeValidToken(tokenId, useLiteralIdentifier):
                 originalToken, tokenId))
     return tokenId
 
-
-def _AddToken(tokenDict, classTokenSet, tokenId, val, desc, 
-              useLiteralIdentifier=False):
-    """tokenId must be an identifier"""
+def _MakeValidTokenId(tokenId, useLiteralIdentifier=False):
 
     cppReservedKeywords = [
         "alignas", "alignof", "and", "and_eq", "asm", "atomic_cancel",
@@ -1166,10 +1184,8 @@ def _AddToken(tokenDict, classTokenSet, tokenId, val, desc,
     # If token is a reserved word in either language, append with underscore.
     # 'interface' is not a reserved word but is a macro on Windows when using
     # COM so we treat it as reserved.
-    # None is a reserved word for python3 
-    reserved = set(cppReservedKeywords + keyword.kwlist + [
+    reserved = set(cppReservedKeywords + pythonReservedKeywords + [
         'interface',
-        'None',
     ])
     
     if not Tf.IsValidIdentifier(tokenId):
@@ -1178,10 +1194,18 @@ def _AddToken(tokenDict, classTokenSet, tokenId, val, desc,
         # if not using literal identifier we always camelCase our valid
         # identifiers as per convention.
         tokenId = _CamelCase(tokenId)
- 
+
     # After conversion to camelCase, check if the token is reserved.
     if tokenId in reserved:
         tokenId = tokenId + '_'
+
+    return tokenId
+
+def _AddToken(tokenDict, classTokenSet, tokenId, val, desc, 
+              useLiteralIdentifier=False):
+    """tokenId must be an identifier"""
+
+    tokenId = _MakeValidTokenId(tokenId, useLiteralIdentifier)
 
     if tokenId in tokenDict:
         token = tokenDict[tokenId]
@@ -1219,12 +1243,12 @@ def GatherTokens(classes, libName, libTokens,
                 # For version 0, the identifier and family will be the same.
                 _AddToken(schemaIdentifierTokensDict, None, 
                     cls.usdPrimTypeName, cls.usdPrimTypeName, 
-                    'Schema identifer and family for {}'.format(cls.cppClassName), 
+                    'Schema identifier and family for {}'.format(cls.cppClassName), 
                     useLiteralIdentifier=True)
             else:
                 _AddToken(schemaIdentifierTokensDict, None, 
                     cls.usdPrimTypeName, cls.usdPrimTypeName, 
-                    'Schema identifer for {}'.format(cls.cppClassName), 
+                    'Schema identifier for {}'.format(cls.cppClassName), 
                     useLiteralIdentifier=True)
                 _AddToken(schemaIdentifierTokensDict, None, 
                     cls.family, cls.family, 
@@ -1411,6 +1435,14 @@ def GenerateCode(templatePath, codeGenPath, tokenData, classes, validate,
             for schema in requestedReflectedSchemas:
                 reflectedClsInfo = classInfos[schema]
 
+                # Verify that all reflected schemas are single-apply API 
+                # schemas, warn and skip if not.
+                if reflectedClsInfo.schemaKind != "singleApplyAPI":
+                    Print.Err("ERROR: reflectedAPISchemas can only be single-apply "
+                              "API schemas.", reflectedClsInfo.className, 
+                              "is not single-apply.")
+                    continue
+
                 # Ensure there are no repeated attribute names among the reflected schemas.
                 duplicates = []
                 for attrName in reflectedClsInfo.attrs:
@@ -1591,7 +1623,8 @@ def GeneratePlugInfo(templatePath, codeGenPath, classes, validate, env,
             # add extraPlugInfo first to ensure it doesn't stomp over
             # any items we add below.
             if 'extraPlugInfo' in cls.customData:
-                clsDict.update(cls.customData['extraPlugInfo'])
+                clsDict.update(
+                    _ConvertDictionaryForJSON(cls.customData['extraPlugInfo']))
             clsDict.update({'bases': [cls.parentCppClassName],
                             'autoGenerated': True })
 
@@ -1963,7 +1996,7 @@ def getTopoSortedSchemas(classes):
     return ret
 
 def GenerateBuildHelpers(templatePath, codeGenPath, tokenData, classList, 
-                         libName, validate, env):
+                         libName, tokensPrefix, validate, env):
     Print('Generating Build Helper Files:')
 
     #
@@ -1999,7 +2032,7 @@ def GenerateBuildHelpers(templatePath, codeGenPath, tokenData, classList,
 
     # Write out generated module.cpp contents
     cppClassNames = [classObj.cppClassName for classObj in classes]
-    cppClassNames.append(_ProperCase(libName + "Tokens"))
+    cppClassNames.append(tokensPrefix + "Tokens")
 
     modulesFilePath = os.path.join(codeGenPath, 'generatedSchema.module.h')
     if not os.path.exists(modulesFilePath):
@@ -2186,7 +2219,7 @@ if __name__ == '__main__':
                          useExportAPI, j2_env, args.headerTerminatorString, classInfos)
             # Generate Build Helper Files
             GenerateBuildHelpers(templatePath, codeGenPath, tokenData, classes, 
-                                 libName, args.validate, j2_env)
+                                 libName, tokensPrefix, args.validate, j2_env)
 
         # We always generate plugInfo and generateSchema.
         GeneratePlugInfo(templatePath, codeGenPath, classes, args.validate,

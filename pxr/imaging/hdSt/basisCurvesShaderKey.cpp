@@ -120,6 +120,9 @@ TF_DEFINE_PRIVATE_TOKENS(
     // instancing related mixins
     ((instancing,                      "Instancing.Transform"))
 
+    // skinning
+    ((skinning,                        "Vertex.SkinPoints"))
+
     // terminals
     ((commonFS,                        "Fragment.CommonTerminals"))
     ((hullColorFS,                     "Fragment.HullColor"))
@@ -187,16 +190,18 @@ HdSt_BasisCurvesShaderKey::HdSt_BasisCurvesShaderKey(
 
     bool oriented = normalStyle == HdSt_BasisCurvesShaderKey::ORIENTED;
 
-    // skip Metal tessellation for linear points and wire curves.
-    bool const skipTessLinear =
-            linear && (drawStyle == HdSt_BasisCurvesShaderKey::POINTS ||
-                       drawStyle == HdSt_BasisCurvesShaderKey::WIRE);
+    // Skip Metal tessellation for points (of any basis) and for linear wire
+    // curves.
+    bool const skipTess =
+            (drawStyle == HdSt_BasisCurvesShaderKey::POINTS) ||
+            (linear && drawStyle == HdSt_BasisCurvesShaderKey::WIRE);
 
-    useMetalTessellation = hasMetalTessellation && !(skipTessLinear);
+    useMetalTessellation = hasMetalTessellation && !(skipTess);
 
     uint8_t vsIndex = 0;
 
     VS[vsIndex++]  = _tokens->instancing;
+    VS[vsIndex++]  = _tokens->skinning;
     VS[vsIndex++]  = drawThick ? _tokens->curvesVertexPatch 
                        : _tokens->curvesVertexWire;
     VS[vsIndex++]  = oriented ? _tokens->curvesVertexNormalOriented 
@@ -442,6 +447,7 @@ HdSt_BasisCurvesShaderKey::HdSt_BasisCurvesShaderKey(
 
             PTCS[ptcsIndex++] = _tokens->instancing;
             PTCS[ptcsIndex++] = _tokens->curvesCommonControl;
+            PTCS[ptcsIndex++] = HdSt_BasisToShaderKey(basis);
             PTCS[ptcsIndex++] = _tokens->curvesPostTessControlCubicPatch;
             PTCS[ptcsIndex++] = _tokens->curvesCommonControlCubicHalfTube;
             PTCS[ptcsIndex++] = TfToken();

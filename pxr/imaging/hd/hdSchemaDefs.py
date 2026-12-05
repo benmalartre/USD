@@ -102,6 +102,7 @@
         SCHEMA_TOKEN = 'topology',
         SCHEMA_INCLUDES = ['{{LIBRARY_PATH}}/subdivisionTagsSchema'],
         MEMBERS = [
+            ('ALL_MEMBERS', '', dict(ADD_LOCATOR = True)),
             ('faceVertexCounts', T_INTARRAY, {}),
             ('faceVertexIndices', T_INTARRAY, {}),
             ('holeIndices', T_INTARRAY, {}),
@@ -269,6 +270,7 @@
             ('indices', T_INTARRAY, {}),
             ('interpolation', T_TOKEN, {}),
             ('role', T_TOKEN, {}),
+            ('colorSpace', T_TOKEN, {}),
             ('elementSize', T_INT,
              dict(DOC = '''
                  The number of values in the value array that must be aggregated
@@ -939,6 +941,35 @@
     ),
 
     #--------------------------------------------------------------------------
+     # instanceProxy
+    dict(
+        SCHEMA_NAME = 'InstanceProxy',
+        SCHEMA_INCLUDES = ['{{LIBRARY_PATH}}/schemaTypeDefs'],
+        DOC = '''A schema for marking a prim as an instance proxy. An instance
+                 proxy prim represents a descendant prim beneath an instance
+                 prim, even though no such prim actually exists in the scene.
+                 This schema is in service of HdInstanceProxyViewSceneIndex
+                 that provides a topological view of the scene as though
+                 instancing were not being used.
+                 This is useful for path expression-based
+                 collection membership evaluation, and for UI tools like the
+                 Hydra Scene Debugger.''',
+        
+        SCHEMA_TOKEN = 'instanceProxy',
+        ADD_DEFAULT_LOCATOR = True,
+        MEMBERS = [
+            ('pathToPrimInPrototype', T_PATH,
+             dict(DOC = '''The path to the prim in the propagated prototype 
+                hierarchy that this instance proxy prim corresponds to.
+                This is modeled after the UsdPrim::GetPrimInPrototype() API. ''')),
+            ('instancingContext', 'HdInstanceVectorSchema',
+             dict(DOC = '''Starting from the outer most, lists the instancer, 
+                  prototype index and instance index for each level of instancing
+                  leading to this instance proxy prim.''')),
+        ],
+    ),
+
+    #--------------------------------------------------------------------------
     # legacyDisplayStyle
     dict(
         SCHEMA_NAME = 'LegacyDisplayStyle',
@@ -1037,11 +1068,14 @@
             ('ALL_MEMBERS', '', dict(ADD_LOCATOR = True)),
             ('namespacedSettings', 'HdSampledDataSourceContainerSchema', {}),
             ('active', T_BOOL, {}),
+            ('camera', T_PATH, {}),
+            ('disableMotionBlur', T_BOOL, {}),
+            ('disableDepthOfField', T_BOOL, {}),
             ('renderProducts', 'HdRenderProductVectorSchema', {}),
             ('includedPurposes', T_TOKENARRAY, {}),
             ('materialBindingPurposes', T_TOKENARRAY, {}),
             ('renderingColorSpace', T_TOKEN, {}),
-            ('shutterInterval', T_VEC2D,
+            ('unionedSamplingInterval', T_VEC2D,
              dict(DOC = '''
                 Frame-relative time interval representing the sampling window for 
                 data relevant to motion blur. Renderers can use this interval when
@@ -1053,6 +1087,41 @@
                       times and is expected to span the union of the shutter
                       intervals of cameras used in generating the render
                       artifacts.''')),
+            ('useForLegacyRenderDelegateSettings', T_BOOL,
+             dict(DOC = '''
+                A temporary field to transition to in-band render settings.
+
+                This field will not exist in a pure Hydra 2.0 world since
+                render settings are always communicated in-band through the
+                scene index. It mitigates the risk for HdRenderDelegate's
+                implementing both in-band render settings and the legacy
+                HdRenderDelegate::SetRenderSettings and those implementations
+                interact in complicated ways. That is, applications can use,
+                for example, an env var to switch between the new mechanism
+                and direct calls to HdRenderDelegate::SetRenderSettings to
+                revert to the old behavior while we address fall-out.
+
+                This field changes the emulation layer
+                HdRenderDelegateAdapterRenderer, to
+                set the legacy render settings on the legacy render delegate
+                using HdRenderDelegate::SetRenderSetting with the values
+                provided by this schema.''')),
+        ],
+    ),
+
+    #--------------------------------------------------------------------------
+    # renderSettingDescriptor
+    dict(
+        SCHEMA_NAME = 'RenderSettingDescriptor',
+        SCHEMA_TOKEN = 'renderSettingDescriptor',
+        DOC = '''Describes render setting advertised by a renderer through
+                 HdRendererPlugin::GetSceneIndexCreateArgs, see
+                 HdSceneIndexCreateArgsSchema::GetRenderSettings.''',
+        MEMBERS = [
+            ('name', T_STRING,
+             dict(DOC = '''Human-readable name of the render setting, suitable
+                           for display in a UI.''')),
+            ('defaultValue', T_SAMPLED, {})
         ],
     ),
 
@@ -1148,6 +1217,14 @@
     ),
 
     #--------------------------------------------------------------------------
+    # volume
+    dict(
+        SCHEMA_NAME = 'Volume',
+        SCHEMA_TOKEN = 'volume',
+        ADD_DEFAULT_LOCATOR = True,
+    ),
+
+    #--------------------------------------------------------------------------
     # volumeField
     dict(
         SCHEMA_NAME = 'VolumeField',
@@ -1168,6 +1245,7 @@
         SCHEMA_NAME = 'Camera',
         SCHEMA_TOKEN = 'camera',
         SCHEMA_INCLUDES = [
+            '{{LIBRARY_PATH}}/backPlateSchema',
             '{{LIBRARY_PATH}}/schemaTypeDefs',
             '{{LIBRARY_PATH}}/splitDiopterSchema',
             '{{LIBRARY_PATH}}/lensDistortionSchema'],
@@ -1196,9 +1274,41 @@
             ('splitDiopter', 'HdSplitDiopterSchema', {}),
             ('lensDistortion', 'HdLensDistortionSchema', {}),
             ('namespacedProperties', 'HdSampledDataSourceContainerContainerSchema', dict(ADD_LOCATOR = True)),
+            ('backPlate', 'HdBackPlateContainerSchema', dict(ADD_LOCATOR = True)),
         ],
         STATIC_TOKEN_DATASOURCE_BUILDERS = [ # optional for shared token ds's
             ('projection', ['perspective', 'orthographic']),
+        ],
+    ),
+
+    #--------------------------------------------------------------------------
+    # backPlate
+    dict(
+        SCHEMA_NAME = 'BackPlate',
+        SCHEMA_TOKEN = 'backPlate',
+        DOC = '''The {{ SCHEMA_CLASS_NAME }} specifies a container that will 
+                 hold "back plate" data.  This data is parallel to the 
+                 properties defined in UsdGeomBackPlateAPI and more details can 
+                 be found at usdGeom/backPlateAPI.h''',
+        SCHEMA_INCLUDES = [
+            '{{LIBRARY_PATH}}/schemaTypeDefs'],
+        MEMBERS = [
+            ('scaleTweak', T_VEC2F, {}),
+            ('rotateXYZTweak', T_VEC3F, {}),
+            ('translateTweak', T_VEC3F, {}),
+            ('image', T_ASSETPATH, {}),
+            ('alphaImage', T_ASSETPATH, {}),
+            ('depthImage', T_ASSETPATH, {}),
+            ('depthMinOffset', T_FLOAT, {}),
+            ('depthNormalizingFactor', T_FLOAT, {}),
+            ('depthCameraSpaceOffset', T_FLOAT, {}),
+            ('lumaSlope', T_VEC3F, {}),
+            ('lumaOffset', T_VEC3F, {}),
+            ('lumaPower', T_VEC3F, {}),
+            ('plateVisibility', T_TOKEN, {}),
+        ],
+        STATIC_TOKEN_DATASOURCE_BUILDERS = [ # optional for shared token ds's
+            ('plateVisibility', ['all', 'solo', 'none']),
         ],
     ),
 
@@ -1448,6 +1558,21 @@
     ),
 
     #--------------------------------------------------------------------------
+    # primId
+    dict(
+        SCHEMA_NAME = 'PrimId',
+        SCHEMA_TOKEN = 'primId',
+        DOC = '''Unique id assigned to all imageable prims. Inverse map is in
+                 SceneGlobals.
+                 For example, these can be assigned by the HdsiPrimIdSceneIndex
+                 and used for an Id buffer for picking.''',
+        ADD_DEFAULT_LOCATOR = True,
+        MEMBERS = [
+            ('primId', 'HdPrimIdDataSource', {}),
+        ],
+    ),
+
+    #--------------------------------------------------------------------------
     # selection
     dict(
         SCHEMA_NAME = 'Selection',
@@ -1463,6 +1588,7 @@
 
     #--------------------------------------------------------------------------
     # instanceIndices
+    # XXX WBN to rename this schema.
     dict(
         SCHEMA_NAME = 'InstanceIndices',
         MEMBERS = [
@@ -1501,6 +1627,8 @@
             ('timeCodesPerSecond', T_DOUBLE, {}),
             ('currentFrame', T_DOUBLE, {}),
             ('sceneStateId', T_INT, {}),
+            ('primIdToPath', 'HdPathVectorSchema',
+             dict(DOC = '''Maps id's from PrimId schema to prim paths.''')),
         ],
     ),
 
@@ -1537,6 +1665,70 @@
         ADD_DEFAULT_LOCATOR = True,
     ),
 
+
+    #--------------------------------------------------------------------------
+    # rendererCreateArgs
+    dict(
+        SCHEMA_NAME = 'RendererCreateArgs',
+        DOC = '''Arguments to HdRendererPlugin::IsSupported and
+                 CreateRenderer.''',
+        SCHEMA_TOKEN = 'rendererCreateArgs',
+        ADD_DEFAULT_LOCATOR = True,
+        SCHEMA_INCLUDES = [
+            '{{LIBRARY_PATH}}/schemaTypeDefs',
+        ],
+        MEMBERS = [
+            ('ALL_MEMBERS', '', dict(ADD_LOCATOR = True)),
+            ('gpuEnabled', T_BOOL,
+             dict(DOC = '''Is a GPU available.''')),
+            ('drivers', 'HdSampledDataSourceContainerSchema',
+             dict(DOC = '''Drivers such as Hgi that renderer can use.''')),
+        ],
+        EXTRA_TOKENS = [
+            'hgi',
+        ],
+    ),
+
+    #--------------------------------------------------------------------------
+    # sceneIndexCreateArgsSchema
+    dict(
+        SCHEMA_NAME = 'SceneIndexCreateArgs',
+        DOC = '''Schema for the container data source returned by
+        HdRendererPlugin::GetSceneIndexCreateArgs. The application forwards it (possibly
+        overlayed with its own container data source) to the scene index constructors
+        or scene index plugins. In other words, HdRendererPlugin::GetSceneIndexCreateArgs
+        gives a renderer the opportunity to configure scene indices.
+
+        Examples are: A scene index might use execution which is non-lazy and needs to
+        cache values or even samples for motion blur in advance. The renderer can
+        advertise whether it actually supports motion blur and we need to cache these
+        samples. This similarly applies to the material networks for different
+        render contexts such as glslflx which is understood by Storm but not Prman,
+        for example.
+        ''',
+        SCHEMA_INCLUDES = ['{{LIBRARY_PATH}}/schemaTypeDefs'],
+        MEMBERS = [
+            ('motionBlurSupport', T_BOOL,
+             dict(DOC = '''Does consumer (most likely HdRenderer) of scene indices need
+                           samples for motion blur? This is relevant, for example, for
+                           scene indices using execution which is non-lazy and needs to
+                           know for what times to cache samples.''')),
+            ('cameraMotionBlurSupport', T_BOOL,
+             dict(DOC = '''Does consumer (most likely HdRenderer) of scene indices need
+                           samples for motion blur for cameras? This is a variation
+                           of motionBlurSupport. It is here, for example, for renderers
+                           that use an image shader for camera motion blur.''')),
+            ('legacyRenderDelegateInfo', 'HdRenderDelegateInfoDataSource',
+             dict(DOC = '''Used for HdRenderIndexAdapterSceneIndex. In particular,
+                           this is used when USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX is
+                           false: the UsdImagingDelegate is querying an emulation
+                           render delegate for information to resolve, for example,
+                           the material render contexts correctly.''')),
+            ('renderSettingDescriptors', 'HdRenderSettingDescriptorContainerSchema',
+             dict(DOC = '''Render settings advertised by rendererer.''')),
+        ],
+    ),
+
     #--------------------------------------------------------------------------
     # legacyTask
     dict(
@@ -1557,4 +1749,18 @@
             ('renderTags', 'HdTokenVectorDataSource', {}),
         ],
     ),
+
+    #--------------------------------------------------------------------------
+    # particleField
+    dict(
+        SCHEMA_NAME = 'ParticleField',
+        SCHEMA_TOKEN = 'particleField',
+        DOC = '''Schema for representing configuration information about
+                 particleField prims.''',
+        ADD_DEFAULT_LOCATOR = True,
+        MEMBERS = [
+            ('kernelType', T_TOKEN, {}),
+        ],
+    ),
+    
 ]

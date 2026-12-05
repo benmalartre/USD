@@ -9,7 +9,6 @@
 #include "pxr/usdImaging/usdImaging/drawModeSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/extentResolvingSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/instanceProxyPathTranslationSceneIndex.h"
-// #include "pxr/usdImaging/usdImaging/instanceProxyPathTranslationSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/materialBindingsResolvingSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/niPrototypePropagatingSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/piPrototypePropagatingSceneIndex.h"
@@ -18,17 +17,21 @@
 #include "pxr/usdImaging/usdImaging/selectionSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/stageSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/unloadedDrawModeSceneIndex.h"
+#include "pxr/usdImaging/usdImaging/usdUpAxisSchema.h"
+#include "pxr/usdImaging/usdImaging/sceneIndexCreateArgsSchema.h"
 
 #include "pxr/usdImaging/usdImaging/geomModelSchema.h"
 #include "pxr/usdImaging/usdImaging/modelSchema.h"
 #include "pxr/usdImaging/usdImaging/materialBindingsSchema.h"
 
-#include "pxr/imaging/hd/overlayContainerDataSource.h"
-#include "pxr/imaging/hd/retainedDataSource.h"
-#include "pxr/imaging/hd/tokens.h"
-#include "pxr/imaging/hd/purposeSchema.h"
+#include "pxr/imaging/hd/materialSchema.h"
 #include "pxr/imaging/hd/noticeBatchingSceneIndex.h"
+#include "pxr/imaging/hd/overlayContainerDataSource.h"
+#include "pxr/imaging/hd/purposeSchema.h"
+#include "pxr/imaging/hd/retainedDataSource.h"
 #include "pxr/imaging/hd/sceneIndexUtil.h"
+#include "pxr/imaging/hd/tokens.h"
+#include "pxr/imaging/hdsi/locatorCachingSceneIndex.h"
 
 #include "pxr/base/tf/envSetting.h"
 #include "pxr/base/tf/getenv.h"
@@ -76,7 +79,7 @@ _AddPluginSceneIndices(HdSceneIndexBaseRefPtr sceneIndex)
 
 static
 HdContainerDataSourceHandle
-_AdditionalStageSceneIndexInputArgs(
+_AdditionalStageSceneIndexCreateArgs(
     const bool displayUnloadedPrimsWithBounds)
 {
     if (!displayUnloadedPrimsWithBounds) {
@@ -84,8 +87,11 @@ _AdditionalStageSceneIndexInputArgs(
     }
     static HdContainerDataSourceHandle const ds =
         HdRetainedContainerDataSource::New(
-            UsdImagingStageSceneIndexTokens->includeUnloadedPrims,
-            HdRetainedTypedSampledDataSource<bool>::New(true));
+            UsdImagingSceneIndexCreateArgsSchema::GetSchemaToken(),
+            UsdImagingSceneIndexCreateArgsSchema::Builder()
+                .SetIncludeUnloadedPrims(
+                    HdRetainedTypedSampledDataSource<bool>::New(true))
+                .Build());
     return ds;
 }
 
@@ -95,7 +101,7 @@ _AdditionalStageSceneIndexInputArgs(
 // UsdImaging 1.0.
 static
 HdContainerDataSourceHandle
-_ExtentResolvingSceneIndexInputArgs()
+_ExtentResolvingSceneIndexCreateArgs()
 {
     HdDataSourceBaseHandle const purposeDataSources[] = {
         HdRetainedTypedSampledDataSource<TfToken>::New(
@@ -146,7 +152,8 @@ _InstanceDataSourceNames()
         // assetInfo, which may be used in material networks for texture
         // asset resolution.  See HdDataSourceMaterialNetworkInterface::
         // GetModelAssetName().
-        UsdImagingModelSchema::GetSchemaToken()
+        UsdImagingModelSchema::GetSchemaToken(),
+        UsdImagingUsdUpAxisSchema::GetSchemaToken()
     };
 
     for (const UsdImagingSceneIndexPluginUniquePtr &plugin :
@@ -193,8 +200,8 @@ UsdImagingCreateSceneIndices(
     
     sceneIndex = result.stageSceneIndex =
         UsdImagingStageSceneIndex::New(
-            HdOverlayContainerDataSource::OverlayedContainerDataSources(
-                _AdditionalStageSceneIndexInputArgs(
+            HdCreateOverlayContainerDataSource(
+                _AdditionalStageSceneIndexCreateArgs(
                     createInfo.displayUnloadedPrimsWithBounds),
                 createInfo.stageSceneIndexInputArgs));
 
@@ -203,6 +210,14 @@ UsdImagingCreateSceneIndices(
         // haven't been chained yet.
         result.stageSceneIndex->SetStage(createInfo.stage);
     }
+
+    // Cache materials to avoid repeated queries back to UsdShade,
+    // ex: for traversing node connections.  Do this after the
+    // stage scene index so we don't need to rely on any extra
+    // dependency invalidation.
+    sceneIndex = HdsiLocatorCachingSceneIndex::New(
+        sceneIndex, HdMaterialSchema::GetDefaultLocator(),
+        HdPrimTypeTokens->material);
     
     if (createInfo.overridesSceneIndexCallback) {
         sceneIndex =
@@ -216,7 +231,7 @@ UsdImagingCreateSceneIndices(
     
     sceneIndex =
         UsdImagingExtentResolvingSceneIndex::New(
-            sceneIndex, _ExtentResolvingSceneIndexInputArgs());
+            sceneIndex, _ExtentResolvingSceneIndexCreateArgs());
 
     {
         TRACE_FUNCTION_SCOPE("UsdImagingPiPrototypePropagatingSceneIndex");
@@ -307,6 +322,36 @@ UsdImagingCreateSceneIndices(
     }
 
     return result;
+}
+
+UsdImagingSceneIndices
+UsdImagingCreateSceneIndices(
+    HdContainerDataSourceHandle const &createArgs,
+    const UsdImagingSceneIndexAppendCallback &overridesSceneIndexCallback)
+{
+    const UsdImagingSceneIndexCreateArgsSchema schema =
+        UsdImagingSceneIndexCreateArgsSchema::GetFromParent(createArgs);
+    
+    UsdImagingCreateSceneIndicesInfo info;
+
+    if (UsdStageRefPtrDataSourceHandle const ds = schema.GetStage()) {
+        info.stage = ds->GetTypedValue(0.0f);
+    }
+
+    info.stageSceneIndexInputArgs = schema.GetContainer();
+
+    if (HdBoolDataSourceHandle const ds = schema.GetAddDrawModeSceneIndex()) {
+        info.addDrawModeSceneIndex = ds->GetTypedValue(0.0f);
+    }
+
+    if (HdBoolDataSourceHandle const ds =
+            schema.GetDisplayUnloadedPrimsWithBounds()) {
+        info.displayUnloadedPrimsWithBounds = ds->GetTypedValue(0.0f);
+    }
+
+    info.overridesSceneIndexCallback = overridesSceneIndexCallback;
+
+    return UsdImagingCreateSceneIndices(info);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

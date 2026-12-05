@@ -7,27 +7,45 @@
 
 #include "pxr/usdImaging/usdImagingGL/engine.h"
 
+#include "pxr/usd/sdf/path.h"
 #include "pxr/usdImaging/usdImaging/delegate.h"
+#include "pxr/usdImaging/usdImaging/legacyRenderSettingsSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/selectionSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/stageSceneIndex.h"
 #include "pxr/usdImaging/usdImaging/rootOverridesSceneIndex.h"
+#include "pxr/usdImaging/usdImaging/sceneIndex.h"
 #include "pxr/usdImaging/usdImaging/sceneIndices.h"
+#include "pxr/usdImaging/usdImaging/sceneIndexCreateArgsSchema.h"
+#include "pxr/usdImaging/usdImaging/stageSceneIndexInterface.h"
 
 #include "pxr/usd/usdGeom/tokens.h"
 #include "pxr/usd/usdGeom/camera.h"
 #include "pxr/usd/usdRender/tokens.h"
 #include "pxr/usd/usdRender/settings.h"
 
+#include "pxr/imaging/hd/cachingSceneIndex.h"
+#include "pxr/imaging/hd/instancedBySchema.h"
 #include "pxr/imaging/hd/materialBindingsSchema.h"
+#include "pxr/imaging/hd/legacyRenderControlInterface.h"
 #include "pxr/imaging/hd/light.h"
 #include "pxr/imaging/hd/noticeBatchingSceneIndex.h"
+#include "pxr/imaging/hd/overlayContainerDataSource.h"
+#include "pxr/imaging/hd/prefixingSceneIndex.h"
 #include "pxr/imaging/hd/renderBuffer.h"
+#include "pxr/imaging/hd/renderDelegateInfo.h"
+#include "pxr/imaging/hd/renderIndexAdapterSceneIndex.h"
+#include "pxr/imaging/hd/renderer.h"
+#include "pxr/imaging/hd/rendererCreateArgsSchema.h"
 #include "pxr/imaging/hd/rendererPlugin.h"
 #include "pxr/imaging/hd/rendererPluginRegistry.h"
+#include "pxr/imaging/hd/renderSettingDescriptorSchema.h"
 #include "pxr/imaging/hd/retainedDataSource.h"
+#include "pxr/imaging/hd/sceneGlobalsSchema.h"
+#include "pxr/imaging/hd/sceneIndexCreateArgsSchema.h"
 #include "pxr/imaging/hd/sceneIndexPluginRegistry.h"
 #include "pxr/imaging/hd/systemMessages.h"
 #include "pxr/imaging/hd/utils.h"
+#include "pxr/imaging/hdsi/applicationRenderSettingsSceneIndex.h"
 #include "pxr/imaging/hdsi/domeLightCameraVisibilitySceneIndex.h"
 #include "pxr/imaging/hdsi/legacyDisplayStyleOverrideSceneIndex.h"
 #include "pxr/imaging/hdsi/prefixPathPruningSceneIndex.h"
@@ -35,15 +53,16 @@
 #include "pxr/imaging/hdsi/sceneMaterialPruningSceneIndex.h"
 #include "pxr/imaging/hdsi/sceneGlobalsSceneIndex.h"
 #include "pxr/imaging/hdx/pickTask.h"
-#include "pxr/imaging/hdx/stormCheck.h"
 #include "pxr/imaging/hdx/task.h"
-#include "pxr/imaging/hdx/taskController.h"
 #include "pxr/imaging/hdx/taskControllerSceneIndex.h"
 #include "pxr/imaging/hdx/tokens.h"
 
 #include "pxr/imaging/hgi/hgi.h"
 #include "pxr/imaging/hgi/tokens.h"
 
+#include "pxr/base/plug/registry.h"
+
+#include "pxr/base/tf/diagnostic.h"
 #include "pxr/base/tf/envSetting.h"
 #include "pxr/base/tf/getenv.h"
 #include "pxr/base/tf/staticData.h"
@@ -62,8 +81,28 @@ TF_DEFINE_ENV_SETTING(USDIMAGINGGL_ENGINE_DEBUG_SCENE_DELEGATE_ID, "/",
 TF_DEFINE_ENV_SETTING(USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX, true,
                       "Use Scene Index API for imaging scene input");
 
-TF_DEFINE_ENV_SETTING(USDIMAGINGGL_ENGINE_ENABLE_TASK_SCENE_INDEX, true,
-                      "Use Scene Index API for task controller");
+TF_DEFINE_ENV_SETTING(
+    USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX_DEPRECATION_WARNING, true,
+    "Issue a deprecation warning when USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX "
+    "is overriden to false.");
+
+TF_DEFINE_ENV_SETTING(
+    USDIMAGINGGL_ENGINE_ENABLE_CACHING_SCENE_INDEX, false,
+    "Use caching scene index.");
+
+TF_DEFINE_ENV_SETTING(
+    USDIMAGINGGL_ENGINE_ENABLE_RENDER_SETTINGS_SCENE_INDEX, false,
+    "Communicate render settings in-band through the application render "
+    "settings scene index rather than through the "
+    "HdLegacyRenderControlInterface.");
+
+TF_DEFINE_ENV_SETTING(
+    USDIMAGINGGL_ENGINE_ENABLE_EXEC_SCENE_INDEX, false,
+    "Inserts an initial scene index which provides values computed by exec. "
+    "The exec scene index is added by a merging scene index in the overrides "
+    "scene index callback. Values provided by the exec scene index override "
+    "values in the input scene. To use this feature, usdImaging must be "
+    "built with PXR_BUILD_EXEC=ON.");
 
 namespace UsdImagingGLEngine_Impl
 {
@@ -74,8 +113,8 @@ namespace UsdImagingGLEngine_Impl
 // It is also in charge of registering the callback with the scene index
 // plugin registration and tracking itself so that it can populate itself
 // during the callback.
-//    
-struct _AppSceneIndices : std::enable_shared_from_this<_AppSceneIndices>
+//
+struct _AppSceneIndices
 {
     HdsiSceneGlobalsSceneIndexRefPtr
         sceneGlobalsSceneIndex;
@@ -83,6 +122,8 @@ struct _AppSceneIndices : std::enable_shared_from_this<_AppSceneIndices>
         domeLightCameraVisibilitySceneIndex;
     HdsiSceneMaterialPruningSceneIndexRefPtr
         sceneMaterialPruningSceneIndex;
+    HdsiApplicationRenderSettingsSceneIndexRefPtr
+        applicationRenderSettingsSceneIndex;
 
     _AppSceneIndicesSharedPtr
     static New(const TfToken &renderInstanceId)
@@ -104,7 +145,7 @@ struct _AppSceneIndices : std::enable_shared_from_this<_AppSceneIndices>
     {
         _GetTracker().UnregisterInstance(_renderInstanceId);
     }
-    
+
 private:
     const TfToken _renderInstanceId;
 
@@ -116,7 +157,8 @@ private:
     }
 
     HdSceneIndexBaseRefPtr _Append(
-        const HdSceneIndexBaseRefPtr &inputScene)
+        const HdSceneIndexBaseRefPtr &inputScene,
+        const HdContainerDataSourceHandle &createArgs)
     {
         HdSceneIndexBaseRefPtr sceneIndex = inputScene;
 
@@ -129,8 +171,18 @@ private:
                 HdsiDomeLightCameraVisibilitySceneIndex::New(sceneIndex);
 
         sceneIndex =
-            sceneMaterialPruningSceneIndex = 
+            sceneMaterialPruningSceneIndex =
                 HdsiSceneMaterialPruningSceneIndex::New(sceneIndex);
+
+        static const bool enableRenderSettingsSceneIndex =
+            TfGetEnvSetting(
+                USDIMAGINGGL_ENGINE_ENABLE_RENDER_SETTINGS_SCENE_INDEX);
+        if (enableRenderSettingsSceneIndex) {
+            sceneIndex =
+                applicationRenderSettingsSceneIndex =
+                    HdsiApplicationRenderSettingsSceneIndex::New(
+                        sceneIndex, createArgs);
+        }
 
         return sceneIndex;
     }
@@ -138,7 +190,7 @@ private:
     static HdSceneIndexBaseRefPtr _AppendCallback(
         const std::string &renderInstanceId,
         const HdSceneIndexBaseRefPtr &inputScene,
-        const HdContainerDataSourceHandle &inputArgs)
+        const HdContainerDataSourceHandle &createArgs)
     {
         _AppSceneIndicesSharedPtr const instance =
             _GetTracker().GetInstance(renderInstanceId);
@@ -147,7 +199,7 @@ private:
                             renderInstanceId.c_str());
             return inputScene;
         }
-        return instance->_Append(inputScene);
+        return instance->_Append(inputScene, createArgs);
     }
 
     static void _Register()
@@ -170,8 +222,8 @@ private:
             HdSceneIndexPluginRegistry::InsertionOrderAtStart
         );
     }
-    
-    
+
+
 };
 
 }
@@ -216,25 +268,10 @@ _GetUsdImagingDelegateId()
 }
 
 bool
-_GetUseSceneIndices()
-{
-    // Use UsdImagingStageSceneIndex for input if:
-    // - USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX is true (feature flag)
-    // - HdRenderIndex has scene index emulation enabled (otherwise,
-    //     AddInputScene won't work).
-    static bool result =
-        HdRenderIndex::IsSceneIndexEmulationEnabled() &&
-        TfGetEnvSetting(USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX);
-
-    return result;
-}
-
-bool
-_GetUseTaskControllerSceneIndex()
+_IsEnabledTerminalCachingSceneIndex()
 {
     static bool result =
-        HdRenderIndex::IsSceneIndexEmulationEnabled() &&
-        TfGetEnvSetting(USDIMAGINGGL_ENGINE_ENABLE_TASK_SCENE_INDEX);
+        TfGetEnvSetting(USDIMAGINGGL_ENGINE_ENABLE_CACHING_SCENE_INDEX);
 
     return result;
 }
@@ -280,7 +317,7 @@ _RootOverrides _GetRootOverrides(
     }
     overrides.transform = p->GetRootTransform();
     overrides.visibility = p->GetRootVisibility();
-    return overrides;    
+    return overrides;
 }
 
 template<typename ScenePointer>
@@ -297,15 +334,15 @@ void _SetRootOverrides(
 /// \note
 /// We conservatively release/acquire the Python GIL in most of the
 /// non-const public methods of UsdImagingGLEngine (where scene index's are
-/// mutated) using TF_PY_ALLOW_THREADS_IN_SCOPE() to avoid a deadlock when 
-/// another thread attempts to acquite the GIL while the main thread is 
+/// mutated) using TF_PY_ALLOW_THREADS_IN_SCOPE() to avoid a deadlock when
+/// another thread attempts to acquite the GIL while the main thread is
 /// holding it.
 ///
 /// While Hydra code is not wrapped to Python (notable exception being
 /// Usdviewq.HydraObserver), it is possible for Hydra processing on a thread
-/// to call into Python code (for example, when loading an image plugin with 
+/// to call into Python code (for example, when loading an image plugin with
 /// Python bindings) in which case the thread will need to acquire the GIL.
-/// 
+///
 
 //----------------------------------------------------------------------------
 // Construction
@@ -352,8 +389,7 @@ UsdImagingGLEngine::UsdImagingGLEngine(
     const bool displayUnloadedPrimsWithBounds,
     const bool allowAsynchronousSceneProcessing,
     const bool enableUsdDrawModes)
-    : _hgi()
-    , _hgiDriver(driver)
+    : _hgi(nullptr)
     , _displayUnloadedPrimsWithBounds(displayUnloadedPrimsWithBounds)
     , _gpuEnabled(gpuEnabled)
     , _sceneDelegateId(sceneDelegateID)
@@ -367,16 +403,20 @@ UsdImagingGLEngine::UsdImagingGLEngine(
     , _allowAsynchronousSceneProcessing(allowAsynchronousSceneProcessing)
     , _enableUsdDrawModes(enableUsdDrawModes)
 {
-    if (!_gpuEnabled && _hgiDriver.name == HgiTokens->renderDriver &&
-        _hgiDriver.driver.IsHolding<Hgi*>()) {
-        TF_WARN("Trying to share GPU resources while disabling the GPU.");
-        _gpuEnabled = true;
+    if (driver.name == HgiTokens->renderDriver) {
+        _hgi = driver.driver.GetWithDefault<Hgi*>(nullptr);
+        if (_hgi && !_gpuEnabled) {
+            TF_WARN("Trying to share GPU resources while disabling the GPU.");
+            _gpuEnabled = true;
+        }
     }
 
-    // _renderIndex, _taskController, and _sceneDelegate/_sceneIndex
-    // are initialized by the plugin system.
-    if (!SetRendererPlugin(!rendererPluginId.IsEmpty() ?
-            rendererPluginId : _GetDefaultRendererPluginId())) {
+    // The renderer, task controller scene index, and
+    // _sceneDelegate/_sceneIndex are initialized by the plugin system.
+    if (!SetRendererPlugin(
+            !rendererPluginId.IsEmpty()
+                ? rendererPluginId
+                : _GetDefaultRendererPluginId())) {
         TF_CODING_ERROR("No renderer plugins found!");
     }
 }
@@ -385,72 +425,67 @@ void
 UsdImagingGLEngine::_DestroyHydraObjects()
 {
     TRACE_FUNCTION();
-    
+
     // Destroy objects in opposite order of construction.
+    {
+        TRACE_SCOPE("Destroy UsdImaging delegate");
+
+        _sceneDelegate = nullptr;
+
+        // Reset flag.
+        _setActiveRenderSettingsPrimPathCalled = false;
+    }
+
+    // We are not removing _usdImagingFinalSceneIndex from _mergingSceneIndex
+    // here. Destroying the renderer (and the render index it owns) tears down
+    // the downstream observers, so explicit removal is unnecessary.
 
     {
-        TRACE_SCOPE("Engine and task controller");
-        _engine = nullptr;
-        _taskController = nullptr;
+        TRACE_SCOPE("Destroy renderer");
+        _renderer = nullptr;
+    }
+
+    {
+        TRACE_SCOPE("Destroying terminal scene index");
+
+        _terminalSceneIndex = nullptr;
+        _cachingSceneIndex = nullptr;
+        _appSceneIndices = nullptr;
+        _mergingSceneIndex = nullptr;
+    }
+
+    {
+        TRACE_SCOPE("Destroy UsdImaging scene indices");
+
+        _usdImagingSceneIndex = nullptr;
+        _displayStyleSceneIndex = nullptr;
+        _legacyRenderSettingsSceneIndex = nullptr;
+        _rootOverridesSceneIndex = nullptr;
+        _lightPruningSceneIndex = nullptr;
+        _noticeBatchingStageSceneIndex = nullptr;
+        _execStageSceneIndex = nullptr;
+    }
+
+    {
+        TRACE_SCOPE("Task controller scene index");
+
         _taskControllerSceneIndex = TfNullPtr;
     }
-    if (_GetUseSceneIndices()) {
-        if (_renderIndex && _sceneIndex) {
-            TRACE_SCOPE("Remove terminal UsdImaging scene index");
-            // Remove the terminal scene index of the UsdImaging scene
-            // index graph from the render index's merging scene index.
-            // This should result in removed/added notices that are
-            // processed by downstream scene index plugins.
-            _renderIndex->RemoveSceneIndex(_sceneIndex);
-        }
 
-        {
-            TRACE_SCOPE("Destroy UsdImaging scene indices");
-    
-            // The destruction order below is the reverse of the creation 
-            // order.
-            _sceneIndex = nullptr;
-            _displayStyleSceneIndex = nullptr;
-            _selectionSceneIndex = nullptr;
-                
-            // "Override" scene indices.
-            _rootOverridesSceneIndex = nullptr;
-            _lightPruningSceneIndex = nullptr;
-                
-            _stageSceneIndex = nullptr;
-        }
-    } else {
-        TRACE_SCOPE("Destroy UsdImaging delegate");
-        _sceneDelegate = nullptr;
-    }
+    _sceneIndexCreateArgs = nullptr;
 
-    // Drop the reference to application scene indices so they are destroyed
-    // during render index destruction.
-    {
-        _appSceneIndices = nullptr;
-    }
-
-    {
-        // This should trigger the destruction of registered scene index
-        // plugins that were added to the scene index graph.
-        TRACE_SCOPE("Destroy scene index plugins and render index.");
-        _renderIndex = nullptr;
-    }
-
-    {
-        TRACE_SCOPE("Destroy render delegate");
-        _renderDelegate = nullptr;
-    }
+    _isPopulated = false;
 }
 
 UsdImagingGLEngine::~UsdImagingGLEngine()
 {
     TRACE_FUNCTION();
-    
+
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
     _DestroyHydraObjects();
 }
+
 
 //----------------------------------------------------------------------------
 // Rendering
@@ -461,14 +496,14 @@ UsdImagingGLEngine::PrepareBatch(
     const UsdPrim& root,
     const UsdImagingGLRenderParams& params)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (!_renderer) {
         return;
     }
 
     if (!_CanPrepare(root)) {
         return;
     }
-    
+
     HD_TRACE_FUNCTION();
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
@@ -476,8 +511,12 @@ UsdImagingGLEngine::PrepareBatch(
     {
         _PreSetTime(params);
         // SetTime will only react if time actually changes.
-        if (_GetUseSceneIndices()) {
-            _stageSceneIndex->SetTime(params.frame);
+        if (UseUsdImagingSceneIndex()) {
+            _usdImagingSceneIndex->SetTime(params.frame);
+            if (_execStageSceneIndex) {
+                _execStageSceneIndex->SetTime(params.frame);
+                _noticeBatchingStageSceneIndex->Flush();
+            }
         } else {
             _sceneDelegate->SetTime(params.frame);
         }
@@ -486,7 +525,7 @@ UsdImagingGLEngine::PrepareBatch(
     }
 
     // Miscellaneous scene render configuration parameters.
-    if (_GetUseSceneIndices()) {
+    if (UseUsdImagingSceneIndex()) {
         if (_appSceneIndices) {
             if (HdsiSceneMaterialPruningSceneIndexRefPtr const &si =
                     _appSceneIndices->sceneMaterialPruningSceneIndex) {
@@ -521,24 +560,14 @@ UsdImagingGLEngine::PrepareBatch(
     // to avoid extra unforced rounds of invalidation after population.
     if (!_isPopulated) {
         auto stage = root.GetStage();
-        if (_GetUseSceneIndices()) {
+        if (UseUsdImagingSceneIndex()) {
             _ScopedHydraNoticeBatch noticeBatch(
-                _postInstancingNoticeBatchingSceneIndex);
-
-            // Set timeCodesPerSecond in HdsiSceneGlobalsSceneIndex.
-            if (_appSceneIndices) {
-                if (auto &sgsi = _appSceneIndices->sceneGlobalsSceneIndex) {
-                    sgsi->SetTimeCodesPerSecond(stage->GetTimeCodesPerSecond());
-                }
+                _usdImagingSceneIndex->
+                    GetPostInstancingNoticeBatchingSceneIndex());
+            _usdImagingSceneIndex->SetStage(stage);
+            if (_execStageSceneIndex) {
+                _execStageSceneIndex->SetStage(stage);
             }
-
-            // XXX(USD-7113): Add pruning based on _rootPath
-
-            // XXX(USD-7115): Add invis overrides from _invisedPrimPaths.
-
-            TF_VERIFY(_stageSceneIndex);
-            _stageSceneIndex->SetStage(stage);
-
         } else {
             TF_VERIFY(_sceneDelegate);
             _sceneDelegate->SetUsdDrawModesEnabled(
@@ -547,12 +576,10 @@ UsdImagingGLEngine::PrepareBatch(
                 stage->GetPrimAtPath(_rootPath),
                 _excludedPrimPaths);
             _sceneDelegate->SetInvisedPrimPaths(_invisedPrimPaths);
-
-            // This is only necessary when using the legacy scene delegate.
-            // The stage scene index provides this functionality.
-            _SetActiveRenderSettingsPrimFromStageMetadata(stage);
+            if (!_setActiveRenderSettingsPrimPathCalled) {
+                _SetActiveRenderSettingsPrimFromStageMetadata(stage);
+            }
         }
-
         _isPopulated = true;
     }
 }
@@ -560,63 +587,55 @@ UsdImagingGLEngine::PrepareBatch(
 void
 UsdImagingGLEngine::_PrepareRender(const UsdImagingGLRenderParams &params)
 {
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
+        return;
+    }
+
     TfTokenVector renderTags;
     _ComputeRenderTags(params, &renderTags);
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetFreeCameraClipPlanes(params.clipPlanes);
-        _taskControllerSceneIndex->SetRenderTags(renderTags);
-        _taskControllerSceneIndex->SetRenderParams(
-            _MakeHydraUsdImagingGLRenderParams(params));
-    } else if (_taskController) {
-        _taskController->SetFreeCameraClipPlanes(params.clipPlanes);
-        _taskController->SetRenderTags(renderTags);
-        _taskController->SetRenderParams(
-            _MakeHydraUsdImagingGLRenderParams(params));
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetFreeCameraClipPlanes(params.clipPlanes);
+    _taskControllerSceneIndex->SetRenderTags(renderTags);
+    _taskControllerSceneIndex->SetRenderParams(
+        _MakeHydraUsdImagingGLRenderParams(params));
 }
 
 void
 UsdImagingGLEngine::_SetActiveRenderSettingsPrimFromStageMetadata(
     UsdStageWeakPtr stage)
 {
+    if (UseUsdImagingSceneIndex()) {
+        TF_CODING_ERROR(
+            "The canonical source of the active render settings prim path of "
+            "the UsdStage is the UsdImagingSceneIndex.");
+    }
+    
     if (!TF_VERIFY(stage)) {
         return;
     }
 
-    HdSceneIndexBaseRefPtr const terminalSceneIndex =
-        _GetTerminalSceneIndex();
-    if (!TF_VERIFY(terminalSceneIndex)) {
+    if (!stage->HasAuthoredMetadata(UsdRenderTokens->renderSettingsPrimPath)) {
         return;
     }
 
-    // If we already have an opinion, skip the stage metadata.
-    if (!HdUtils::HasActiveRenderSettingsPrim(terminalSceneIndex)) {
-        std::string pathStr;
-        if (stage->HasAuthoredMetadata(
-                UsdRenderTokens->renderSettingsPrimPath)) {
-            stage->GetMetadata(
-                UsdRenderTokens->renderSettingsPrimPath, &pathStr);
-        }
-        // Add the delegateId prefix since the scene globals scene index is
-        // inserted into the merging scene index.
-        if (!pathStr.empty()) {
-            SetActiveRenderSettingsPrimPath(
-                SdfPath(pathStr).ReplacePrefix(
-                    SdfPath::AbsoluteRootPath(), _sceneDelegateId));
-        }
+    std::string pathStr;
+    stage->GetMetadata(UsdRenderTokens->renderSettingsPrimPath, &pathStr);
+
+    if (pathStr.empty()) {
+        return;
     }
+
+    // Add the delegateId prefix since the scene globals scene index is
+    // inserted into the merging scene index.
+    SetActiveRenderSettingsPrimPath(
+        SdfPath(pathStr).ReplacePrefix(
+            SdfPath::AbsoluteRootPath(), _sceneDelegateId));
 }
 
 void
 UsdImagingGLEngine::_UpdateDomeLightCameraVisibility()
 {
-    if (!_renderIndex->IsSprimTypeSupported(HdPrimTypeTokens->domeLight)) {
-        return;
-    }
-
     // The application communicates the dome light camera visibility
     // (that is whether to see the dome light texture behind the geometry)
     // through a render setting.
@@ -639,43 +658,33 @@ UsdImagingGLEngine::_UpdateDomeLightCameraVisibility()
     // as we move towards Hydra 2.0 render delegates and render settings are
     // communicated in-band through scene indices.
 
+    const VtValue v = 
+        GetRendererSetting(HdRenderSettingsTokens->domeLightCameraVisibility);
+
     // The absence of a setting in the map is the same as camera visibility
     // being on.
-    const bool domeLightCamVisSetting = _renderDelegate->
-        GetRenderSetting<bool>(
-            HdRenderSettingsTokens->domeLightCameraVisibility,
-            true);
-    if (_domeLightCameraVisibility != domeLightCamVisSetting) {
-        // Camera visibility state changed, so we need to mark any dome lights
-        // as dirty to ensure they have the proper state on all backends.
-        _domeLightCameraVisibility = domeLightCamVisSetting;
-
-        {
-            // For old implementation where hdPrman would read the dome light
-            // camera visibility render setting in HdPrman_Light::Sync and thus
-            // required invalidation for each dome light.
-            //
-            // Note that MarkSprimDirty only works for prims originating from a
-            // delegate, not a scene index.
-            //
-            // This code block can probably be deleted.
-
-            for (const SdfPath &path :
-                     _renderIndex->GetSprimSubtree(
-                         HdPrimTypeTokens->domeLight,
-                         SdfPath::AbsoluteRootPath())) {
-                _renderIndex->GetChangeTracker().MarkSprimDirty(
-                    path, HdLight::DirtyParams);
-            }
-        }
-
-        if (_appSceneIndices) {
-            if (HdsiDomeLightCameraVisibilitySceneIndexRefPtr const &si =
-                    _appSceneIndices->domeLightCameraVisibilitySceneIndex) {
-                si->SetDomeLightCameraVisibility(domeLightCamVisSetting);
-            }
-        }
+    const bool domeLightCamVisSetting = v.GetWithDefault<bool>(true);
+    if (_domeLightCameraVisibility == domeLightCamVisSetting) {
+        return;
     }
+
+    // Camera visibility state changed, so we need to mark any dome lights
+    // as dirty to ensure they have the proper state on all backends.
+    _domeLightCameraVisibility = domeLightCamVisSetting;
+
+    if (!_appSceneIndices) {
+        TF_CODING_ERROR("Expected _appSceneIndices.");
+        return;
+    }
+
+    HdsiDomeLightCameraVisibilitySceneIndexRefPtr const &si =
+        _appSceneIndices->domeLightCameraVisibilitySceneIndex;
+    if (!si) {
+        TF_CODING_ERROR("Expected Dome light camera visibility scene index.");
+        return;
+    }
+
+    si->SetDomeLightCameraVisibility(domeLightCamVisSetting);
 }
 
 void
@@ -684,7 +693,12 @@ UsdImagingGLEngine::_SetBBoxParams(
     const GfVec4f& bboxLineColor,
     float bboxLineDashSize)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
@@ -693,13 +707,7 @@ UsdImagingGLEngine::_SetBBoxParams(
     params.color = bboxLineColor;
     params.dashSize = bboxLineDashSize;
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetBBoxParams(params);
-    } else if (_taskController) {
-        _taskController->SetBBoxParams(params);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetBBoxParams(params);
 }
 
 void
@@ -707,21 +715,19 @@ UsdImagingGLEngine::RenderBatch(
     const SdfPathVector& paths,
     const UsdImagingGLRenderParams& params)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
     _UpdateHydraCollection(&_renderCollection, paths, params);
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetCollection(_renderCollection);
-    } else if (_taskController) {
-        _taskController->SetCollection(_renderCollection);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
-        
+    _taskControllerSceneIndex->SetCollection(_renderCollection);
 
     _PrepareRender(params);
 
@@ -733,38 +739,24 @@ UsdImagingGLEngine::RenderBatch(
     // XXX App sets the clear color via 'params' instead of setting up Aovs
     // that has clearColor in their descriptor. So for now we must pass this
     // clear color to the color AOV.
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetEnableSelection(params.highlight);
+    _taskControllerSceneIndex->SetEnableSelection(params.highlight);
 
-        HdAovDescriptor colorAovDesc = 
-            _taskControllerSceneIndex->GetRenderOutputSettings(HdAovTokens->color);
-        if (colorAovDesc.format != HdFormatInvalid) {
-            colorAovDesc.clearValue = VtValue(params.clearColor);
-            _taskControllerSceneIndex->SetRenderOutputSettings(
-                HdAovTokens->color, colorAovDesc);
-        }
-    } else if (_taskController) {
-        _taskController->SetEnableSelection(params.highlight);
-
-        HdAovDescriptor colorAovDesc = 
-            _taskController->GetRenderOutputSettings(HdAovTokens->color);
-        if (colorAovDesc.format != HdFormatInvalid) {
-            colorAovDesc.clearValue = VtValue(params.clearColor);
-            _taskController->SetRenderOutputSettings(
-                HdAovTokens->color, colorAovDesc);
-        }
+    HdAovDescriptor colorAovDesc =
+        _taskControllerSceneIndex->GetRenderOutputSettings(HdAovTokens->color);
+    if (colorAovDesc.format != HdFormatInvalid) {
+        colorAovDesc.clearValue = VtValue(params.clearColor);
+        _taskControllerSceneIndex->SetRenderOutputSettings(
+            HdAovTokens->color, colorAovDesc);
     }
-
-    VtValue selectionValue(_selTracker);
-    _engine->SetTaskContextData(HdxTokens->selectionState, selectionValue);
 
     _UpdateDomeLightCameraVisibility();
 
-    if (_taskControllerSceneIndex) {
-        _Execute(params, _taskControllerSceneIndex->GetRenderingTaskPaths());
-    } else if (_taskController) {
-        _Execute(params, _taskController->GetRenderingTaskPaths());
+    const VtValue selectionValue(_selTracker);
+    if (HdLegacyRenderControlInterface * const renderControl =
+            _GetLegacyRenderControl()) {
+        renderControl->SetTaskContextData(HdxTokens->selectionState, selectionValue);
     }
+    _Execute(params, _taskControllerSceneIndex->GetRenderingTaskPaths());
 }
 
 void
@@ -772,7 +764,7 @@ UsdImagingGLEngine::Render(
     const UsdPrim& root,
     const UsdImagingGLRenderParams &params)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return;
     }
 
@@ -794,22 +786,19 @@ UsdImagingGLEngine::Render(
 bool
 UsdImagingGLEngine::IsConverged() const
 {
-    if (ARCH_UNLIKELY(!_renderIndex)) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return true;
     }
 
-    if (_taskControllerSceneIndex) {
-        return _engine->AreTasksConverged(
-            _renderIndex.get(), 
-            _taskControllerSceneIndex->GetRenderingTaskPaths());
-    } else if (_taskController) {
-        return _engine->AreTasksConverged(
-            _renderIndex.get(), 
-            _taskController->GetRenderingTaskPaths());
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return true;
     }
+
+    return renderControl->AreTasksConverged(
+        _taskControllerSceneIndex->GetRenderingTaskPaths());
 }
 
 //----------------------------------------------------------------------------
@@ -819,13 +808,13 @@ UsdImagingGLEngine::IsConverged() const
 void
 UsdImagingGLEngine::SetRootTransform(GfMatrix4d const& xf)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_GetUseSceneIndices()) {
+    if (UseUsdImagingSceneIndex()) {
         _rootOverridesSceneIndex->SetRootTransform(xf);
     } else {
         _sceneDelegate->SetRootTransform(xf);
@@ -835,13 +824,13 @@ UsdImagingGLEngine::SetRootTransform(GfMatrix4d const& xf)
 void
 UsdImagingGLEngine::SetRootVisibility(const bool isVisible)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_GetUseSceneIndices()) {
+    if (UseUsdImagingSceneIndex()) {
         _rootOverridesSceneIndex->SetRootVisibility(isVisible);
     } else {
         _sceneDelegate->SetRootVisibility(isVisible);
@@ -855,80 +844,76 @@ UsdImagingGLEngine::SetRootVisibility(const bool isVisible)
 void
 UsdImagingGLEngine::SetRenderViewport(GfVec4d const& viewport)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetRenderViewport(viewport);
-    } else if (_taskController) {
-        _taskController->SetRenderViewport(viewport);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetRenderViewport(viewport);
 }
 
 void
 UsdImagingGLEngine::SetFraming(CameraUtilFraming const& framing)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetFraming(framing);
-    } else if (_taskController) {
-        _taskController->SetFraming(framing);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetFraming(framing);
 }
 
 void
 UsdImagingGLEngine::SetOverrideWindowPolicy(
     const std::optional<CameraUtilConformWindowPolicy> &policy)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetOverrideWindowPolicy(policy);
-    } else if (_taskController) {
-        _taskController->SetOverrideWindowPolicy(policy);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetOverrideWindowPolicy(policy);
 }
 
 void
 UsdImagingGLEngine::SetRenderBufferSize(GfVec2i const& size)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetRenderBufferSize(size);
-    } else if (_taskController) {
-        _taskController->SetRenderBufferSize(size);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetRenderBufferSize(size);
 }
 
 void
 UsdImagingGLEngine::SetWindowPolicy(CameraUtilConformWindowPolicy policy)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return;
     }
 
@@ -937,7 +922,7 @@ UsdImagingGLEngine::SetWindowPolicy(CameraUtilConformWindowPolicy policy)
     // Note: Free cam uses SetCameraState, which expects the frustum to be
     // pre-adjusted for the viewport size.
 
-    if (_GetUseSceneIndices()) {
+    if (UseUsdImagingSceneIndex()) {
         // XXX(USD-7115): window policy
     } else {
         // The usdImagingDelegate manages the window policy for scene cameras.
@@ -948,24 +933,23 @@ UsdImagingGLEngine::SetWindowPolicy(CameraUtilConformWindowPolicy policy)
 void
 UsdImagingGLEngine::SetCameraPath(SdfPath const& id)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetCameraPath(id);
-    } else if (_taskController) {
-        _taskController->SetCameraPath(id);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetCameraPath(id);
 
     // The camera that is set for viewing will also be used for
     // time sampling.
     // XXX(HYD-2304): motion blur shutter window.
-    if (_GetUseSceneIndices()) {
+    if (UseUsdImagingSceneIndex()) {
         // Set camera path on HdsiSceneGlobalsSceneIndex.
         if (_appSceneIndices) {
             if (auto &sgsi = _appSceneIndices->sceneGlobalsSceneIndex) {
@@ -981,37 +965,48 @@ void
 UsdImagingGLEngine::SetCameraState(const GfMatrix4d& viewMatrix,
                                    const GfMatrix4d& projectionMatrix)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetFreeCameraMatrices(viewMatrix, projectionMatrix);
-    } else if (_taskController) {
-        _taskController->SetFreeCameraMatrices(viewMatrix, projectionMatrix);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
+    SdfPath freeCameraPath;
+
+    _taskControllerSceneIndex->SetFreeCameraMatrices(viewMatrix, projectionMatrix);
+    freeCameraPath = _taskControllerSceneIndex->GetFreeCameraPath();
+
+    if (UseUsdImagingSceneIndex()) {
+        if (_appSceneIndices) {
+            if (auto& sgsi = _appSceneIndices->sceneGlobalsSceneIndex) {
+                sgsi->SetPrimaryCameraPrimPath(freeCameraPath);
+            }
+        }
     }
+    // XXX: Do not set camera for sampling on legacy delegate; this camera does
+    // not actually exist in the usdImaging scene delegate!
 }
 
 void
 UsdImagingGLEngine::SetLightingState(GlfSimpleLightingContextPtr const &src)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return;
     }
 
-     TF_PY_ALLOW_THREADS_IN_SCOPE();
-
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetLightingState(src);
-    } else if (_taskController) {
-        _taskController->SetLightingState(src);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
+        return;
     }
+
+    TF_PY_ALLOW_THREADS_IN_SCOPE();
+
+    _taskControllerSceneIndex->SetLightingState(src);
 }
 
 void
@@ -1020,11 +1015,16 @@ UsdImagingGLEngine::SetLightingState(
     GlfSimpleMaterial const &material,
     GfVec4f const &sceneAmbient)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return;
     }
 
-     TF_PY_ALLOW_THREADS_IN_SCOPE();
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
+        return;
+    }
+
+    TF_PY_ALLOW_THREADS_IN_SCOPE();
 
     // we still use _lightingContextForOpenGLState for convenience, but
     // set the values directly.
@@ -1036,15 +1036,8 @@ UsdImagingGLEngine::SetLightingState(
     _lightingContextForOpenGLState->SetSceneAmbient(sceneAmbient);
     _lightingContextForOpenGLState->SetUseLighting(lights.size() > 0);
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetLightingState(
-            _lightingContextForOpenGLState);
-    } else if (_taskController) {
-        _taskController->SetLightingState(
-            _lightingContextForOpenGLState);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetLightingState(
+        _lightingContextForOpenGLState);
 }
 
 //----------------------------------------------------------------------------
@@ -1054,17 +1047,17 @@ UsdImagingGLEngine::SetLightingState(
 void
 UsdImagingGLEngine::SetSelected(SdfPathVector const& paths)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_GetUseSceneIndices()) {
-        _selectionSceneIndex->ClearSelection();
+    if (UseUsdImagingSceneIndex()) {
+        _usdImagingSceneIndex->ClearSelection();
 
         for (const SdfPath &path : paths) {
-            _selectionSceneIndex->AddSelection(path);
+            _usdImagingSceneIndex->AddSelection(path);
         }
         return;
     }
@@ -1091,14 +1084,14 @@ UsdImagingGLEngine::SetSelected(SdfPathVector const& paths)
 void
 UsdImagingGLEngine::ClearSelected()
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_GetUseSceneIndices()) {
-        _selectionSceneIndex->ClearSelection();
+    if (UseUsdImagingSceneIndex()) {
+        _usdImagingSceneIndex->ClearSelection();
         return;
     }
 
@@ -1120,14 +1113,14 @@ UsdImagingGLEngine::_GetSelection() const
 void
 UsdImagingGLEngine::AddSelected(SdfPath const &path, int instanceIndex)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_GetUseSceneIndices()) {
-        _selectionSceneIndex->AddSelection(path);
+    if (UseUsdImagingSceneIndex()) {
+        _usdImagingSceneIndex->AddSelection(path);
         return;
     }
 
@@ -1148,7 +1141,12 @@ UsdImagingGLEngine::AddSelected(SdfPath const &path, int instanceIndex)
 void
 UsdImagingGLEngine::SetSelectionColor(GfVec4f const& color)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
@@ -1156,13 +1154,7 @@ UsdImagingGLEngine::SetSelectionColor(GfVec4f const& color)
 
     _selectionColor = color;
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetSelectionColor(_selectionColor);
-    } else if (_taskController) {
-        _taskController->SetSelectionColor(_selectionColor);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetSelectionColor(_selectionColor);
 }
 
 //----------------------------------------------------------------------------
@@ -1216,6 +1208,26 @@ UsdImagingGLEngine::TestIntersection(
     return false;
 }
 
+SdfPath
+UsdImagingGLEngine::_GetInstancerForPrim(const SdfPath &sceneIndexPath) const
+{
+    HdSceneIndexBaseRefPtr terminalSceneIndex = _GetTerminalSceneIndex();
+    if (!terminalSceneIndex) {
+        return SdfPath();
+    }
+    const auto schema = HdInstancedBySchema::GetFromParent(
+        terminalSceneIndex->GetPrim(sceneIndexPath).dataSource);
+    HdPathArrayDataSourceHandle const ds = schema.GetPaths();
+    if (!ds) {
+        return SdfPath();
+    }
+    const VtArray<SdfPath> &paths = ds->GetTypedValue(0.0f);
+    if (paths.empty()) {
+        return SdfPath();
+    }
+    return paths[0];
+}
+
 bool
 UsdImagingGLEngine::TestIntersection(
     const PickParams& pickParams,
@@ -1225,7 +1237,12 @@ UsdImagingGLEngine::TestIntersection(
     const UsdImagingGLRenderParams& params,
     IntersectionResultVector* outResults)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return false;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return false;
     }
 
@@ -1254,15 +1271,12 @@ UsdImagingGLEngine::TestIntersection(
     pickCtxParams.outHits = &allHits;
     const VtValue vtPickCtxParams(pickCtxParams);
 
-    _engine->SetTaskContextData(HdxPickTokens->pickParams, vtPickCtxParams);
-    if (_taskControllerSceneIndex) {
-        _Execute(params, _taskControllerSceneIndex->GetPickingTaskPaths());
-    } else if (_taskController) {
-        _Execute(params, _taskController->GetPickingTaskPaths());
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
+    if (HdLegacyRenderControlInterface * const renderControl =
+            _GetLegacyRenderControl()) {
+        renderControl->SetTaskContextData(
+            HdxPickTokens->pickParams, vtPickCtxParams);
     }
-
+    _Execute(params, _taskControllerSceneIndex->GetPickingTaskPaths());
 
     // return false if there were no hits
     if (allHits.size() == 0) {
@@ -1276,15 +1290,19 @@ UsdImagingGLEngine::TestIntersection(
         if (_sceneDelegate) {
             res.hitPrimPath = _sceneDelegate->GetScenePrimPath(
                     hit.objectId, hit.instanceIndex, &(res.instancerContext));
-            res.hitInstancerPath = _sceneDelegate->ConvertIndexPathToCachePath(
-                    hit.instancerId).GetAbsoluteRootOrPrimPath();
+            res.hitInstancerPath =
+                _sceneDelegate
+                    ->ConvertIndexPathToCachePath(
+                        _GetInstancerForPrim(hit.objectId))
+                    .GetAbsoluteRootOrPrimPath();
         } else {
             const HdxPrimOriginInfo info = HdxPrimOriginInfo::FromPickHit(
                 _GetTerminalSceneIndex(), hit);
             res.hitPrimPath = info.GetFullPath();
-            res.hitInstancerPath = hit.instancerId.ReplacePrefix(
-                _sceneDelegateId, SdfPath::AbsoluteRootPath());
             res.instancerContext = info.ComputeInstancerContext();
+            if (!res.instancerContext.empty()) {
+                res.hitInstancerPath = res.instancerContext.back().first;
+            }
         }
 
         res.hitPoint = hit.worldSpaceHitPoint;
@@ -1317,59 +1335,111 @@ UsdImagingGLEngine::DecodeIntersection(
 
 bool
 UsdImagingGLEngine::DecodeIntersection(
-    int primIdx,
-    int instanceIdx,
-    SdfPath *outHitPrimPath,
-    SdfPath *outHitInstancerPath,
-    int *outHitInstanceIndex,
-    HdInstancerContext *outInstancerContext)
+    const int primIdx,
+    const int instanceIdx,
+    SdfPath * const outHitPrimPath,
+    SdfPath * const outHitInstancerPath,
+    int * const outHitInstanceIndex,
+    HdInstancerContext *const outInstancerContext)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    const SdfPath sceneIndexPath = _GetSceneIndexPrimPathFromPrimId(primIdx);
+    if (sceneIndexPath.IsEmpty()) {
         return false;
     }
-
-    SdfPath primPath = _renderIndex->GetRprimPathFromPrimId(primIdx);
-    if (primPath.IsEmpty()) {
-        return false;
-    }
-
-    SdfPath delegateId, instancerId;
-    _renderIndex->GetSceneDelegateAndInstancerIds(
-        primPath, &delegateId, &instancerId);
 
     if (_sceneDelegate) {
-        primPath = _sceneDelegate->GetScenePrimPath(
-            primPath, instanceIdx, outInstancerContext);
-        instancerId = _sceneDelegate->ConvertIndexPathToCachePath(instancerId)
-            .GetAbsoluteRootOrPrimPath();
+        if (outHitPrimPath) {
+            *outHitPrimPath =
+                _sceneDelegate->GetScenePrimPath(
+                    sceneIndexPath, instanceIdx, outInstancerContext);
+        }
+        if (outHitInstancerPath) {
+            *outHitInstancerPath =
+                _sceneDelegate
+                    ->ConvertIndexPathToCachePath(
+                        _GetInstancerForPrim(sceneIndexPath))
+                    .GetAbsoluteRootOrPrimPath();
+        }
+
     } else {
         HdxPickHit hit;
-        hit.delegateId = delegateId;
-        hit.objectId = primPath;
-        hit.instancerId = instancerId;
+        hit.objectId = sceneIndexPath;
         hit.instanceIndex = instanceIdx;
 
-        const HdxPrimOriginInfo info = HdxPrimOriginInfo::FromPickHit(
-            _renderIndex.get(), hit);
-        primPath = info.GetFullPath();
-        instancerId = instancerId.ReplacePrefix(_sceneDelegateId,
-            SdfPath::AbsoluteRootPath());
+        const HdxPrimOriginInfo info =
+            HdxPrimOriginInfo::FromPickHit(
+                _GetTerminalSceneIndex(), hit);
+        if (outHitPrimPath) {
+            *outHitPrimPath = info.GetFullPath();
+        }
+
         if (outInstancerContext) {
             *outInstancerContext = info.ComputeInstancerContext();
         }
+        if (outHitInstancerPath) {
+            const HdInstancerContext &ctx =
+                outInstancerContext
+                    ? *outInstancerContext
+                    : info.ComputeInstancerContext();
+            if (!ctx.empty()) {
+                *outHitInstancerPath = ctx.back().first;
+            }
+        }
     }
 
-    if (outHitPrimPath) {
-        *outHitPrimPath = primPath;
-    }
-    if (outHitInstancerPath) {
-        *outHitInstancerPath = instancerId;
-    }
     if (outHitInstanceIndex) {
         *outHitInstanceIndex = instanceIdx;
     }
 
     return true;
+}
+
+UsdImagingGLEngine::DecodeResultVector
+UsdImagingGLEngine::DecodeIntersections(const PickIdVector& pickIds)
+{
+    DecodeResultVector results;
+    results.resize(pickIds.size());
+
+    if (_sceneDelegate) {
+        // Legacy scene delegate path: resolve each rprimPath individually
+        for (size_t i = 0; i < pickIds.size(); ++i) {
+            const auto [primIdx, instanceIdx] = pickIds[i];
+
+            const SdfPath sceneIndexPath =
+                _GetSceneIndexPrimPathFromPrimId(primIdx);
+            if (sceneIndexPath.IsEmpty()) {
+                continue;
+            }
+
+            DecodeResult& res = results[i];
+            res.primPath = _sceneDelegate->GetScenePrimPath(
+                sceneIndexPath, instanceIdx, &res.instancerContext);
+        }
+    } else {
+        // Scene index path: use HdxPrimOriginInfo::FromPickHits which amortizes
+        // instancer topology computation.
+        std::vector<HdxPickHit> hits;
+        hits.resize(pickIds.size());
+
+        for (size_t i = 0; i < pickIds.size(); ++i) {
+            const PickId& pickId = pickIds[i];
+            HdxPickHit& hit = hits[i];
+            hit.objectId = _GetSceneIndexPrimPathFromPrimId(pickId.primId);
+            hit.instanceIndex = pickId.instanceId;
+        }
+
+        const std::vector<HdxPrimOriginInfo> infos =
+            HdxPrimOriginInfo::FromPickHits(
+                _GetTerminalSceneIndex(), hits);
+
+        for (size_t i = 0; i < infos.size(); ++i) {
+            DecodeResult& res = results[i];
+            res.primPath = infos[i].GetFullPath();
+            res.instancerContext = infos[i].ComputeInstancerContext();
+        }
+    }
+
+    return results;
 }
 
 //----------------------------------------------------------------------------
@@ -1432,46 +1502,40 @@ UsdImagingGLEngine::GetGPUEnabled() const
 TfToken
 UsdImagingGLEngine::GetCurrentRendererId() const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
-        return TfToken();
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return {};
     }
 
-    return _renderDelegate.GetPluginId();
-}
-
-void
-UsdImagingGLEngine::_InitializeHgiIfNecessary()
-{
-    // If the client of UsdImagingGLEngine does not provide a HdDriver, we
-    // construct a default one that is owned by UsdImagingGLEngine.
-    // The cleanest pattern is for the client app to provide this since you
-    // may have multiple UsdImagingGLEngines in one app that ideally all use
-    // the same HdDriver and Hgi to share GPU resources.
-    if (_gpuEnabled && _hgiDriver.driver.IsEmpty()) {
-        _hgi = Hgi::CreatePlatformDefaultHgi();
-        _hgiDriver.name = HgiTokens->renderDriver;
-        _hgiDriver.driver = VtValue(_hgi.get());
-    }
+    return _renderer.GetPluginId();
 }
 
 bool
 UsdImagingGLEngine::SetRendererPlugin(TfToken const &id)
 {
-    _InitializeHgiIfNecessary();
+    const HdRendererCreateArgsSchema rendererCreateArgs(
+        HdRendererCreateArgsSchema::Builder()
+            .SetGpuEnabled(
+                HdRetainedTypedSampledDataSource<bool>::New(_gpuEnabled))
+            .SetDrivers(
+                HdRetainedContainerDataSource::New(
+                    HdRendererCreateArgsSchemaTokens->hgi,
+                    HdRetainedTypedSampledDataSource<Hgi*>::New(
+                        _GetOrCreateHgi())))
+            .Build());
 
     HdRendererPluginRegistry &registry =
         HdRendererPluginRegistry::GetInstance();
-
-    HdRendererCreateArgs rendererCreateArgs;
-    rendererCreateArgs.gpuEnabled = _gpuEnabled;
-    rendererCreateArgs.hgi = _hgi.get();
 
     const TfToken resolvedId =
         id.IsEmpty()
             ? registry.GetDefaultPluginId(rendererCreateArgs)
             : id;
 
-    HdRendererPluginHandle plugin = registry.GetOrCreateRendererPlugin(resolvedId);
+    if (_renderer && _renderer.GetPluginId() == resolvedId) {
+        return true;
+    }
+
+    HdRendererPluginHandle const plugin = registry.GetOrCreateRendererPlugin(resolvedId);
     if (!plugin) {
         TF_CODING_ERROR("Invalid plugin id %s", resolvedId.GetText());
         return false;
@@ -1485,55 +1549,119 @@ UsdImagingGLEngine::SetRendererPlugin(TfToken const &id)
         return false;
     }
 
-    if (_renderDelegate && _renderDelegate.GetPluginId() == resolvedId) {
-        return true;
-    }
-
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    HdPluginRenderDelegateUniqueHandle renderDelegate =
-        registry.CreateRenderDelegate(resolvedId);
-    if (!renderDelegate) {
+    // Create all scene indices (usd imaging scene indices, task controller
+    // scene index, filtering scene indices) that eventually feed into the
+    // renderer which we create.
+    if (!_CreateSceneIndicesAndRenderer(plugin, rendererCreateArgs)) {
         return false;
     }
 
-    _SetRenderDelegateAndRestoreState(std::move(renderDelegate));
+    if (_allowAsynchronousSceneProcessing) {
+        if (HdSceneIndexBaseRefPtr const si = _GetTerminalSceneIndex()) {
+            si->SystemMessage(HdSystemMessageTokens->asyncAllow, nullptr);
+        }
+    }
 
     return true;
 }
 
-void
-UsdImagingGLEngine::_SetRenderDelegateAndRestoreState(
-    HdPluginRenderDelegateUniqueHandle &&renderDelegate)
+bool
+UsdImagingGLEngine::_CreateSceneIndicesAndRenderer(
+    HdRendererPluginHandle const &plugin,
+    const HdRendererCreateArgsSchema &rendererCreateArgs)
 {
-    // Pull old scene/task controller state. Note that the scene index/delegate
-    // may not have been created, if this is the first time through this
-    // function, so we guard for null and use default values for xform/vis.
+    TRACE_FUNCTION();
+
+    // Remember root overrides.
     const _RootOverrides rootOverrides =
-        _GetUseSceneIndices()
+        UseUsdImagingSceneIndex()
             ? _GetRootOverrides(_rootOverridesSceneIndex)
             : _GetRootOverrides(_sceneDelegate);
 
-    HdSelectionSharedPtr const selection = _GetSelection();
+    // Destroy old structures.
+    _DestroyHydraObjects();
 
-    // Rebuild the imaging stack
-    _SetRenderDelegate(std::move(renderDelegate));
+    // Arguments passed to the constructors of various scene indices.
+    HdContainerDataSourceHandle const sceneIndexCreateArgs =
+        _GetSceneIndexCreateArgs(plugin);
 
-    // Reload saved state.
-    if (_GetUseSceneIndices()) {
+    // Retain the create-args so that GetRendererSettingsList() can source the
+    // renderer's advertised render settings from them.
+    _sceneIndexCreateArgs = sceneIndexCreateArgs;
+
+    // Create the merging scene index, all subsequent scene indices
+    // and the renderer.
+    _CreateSceneIndexChainAndRenderer(
+        sceneIndexCreateArgs, plugin, rendererCreateArgs);
+    
+    if (!_renderer) {
+        return false;
+    }
+
+    // Create the usd imaging scene indices.
+    if (UseUsdImagingSceneIndex()) {
+        TRACE_SCOPE("UsdImaging scene indices");
+
+        // Setup Usd imaging scene indices.
+        HdSceneIndexBaseRefPtr sceneIndex =
+            _CreateUsdImagingSceneIndices(sceneIndexCreateArgs);
         _SetRootOverrides(rootOverrides, _rootOverridesSceneIndex);
+
+        _mergingSceneIndex->InsertInputScenes({{sceneIndex , _sceneDelegateId }});
     } else {
+        TRACE_SCOPE("UsdImaging scene delegate");
+
+        HdRenderIndexAdapterSceneIndexRefPtr const adapter =
+            HdRenderIndexAdapterSceneIndex::New(
+                HdCreateOverlayContainerDataSource(
+                    sceneIndexCreateArgs,
+                    _GetSceneIndexCreateArgsFromLegacyRenderControl()));
+
+        _mergingSceneIndex->InsertInputScenes(
+            {{adapter, SdfPath::AbsoluteRootPath()}});
+
+        _sceneDelegate = std::make_unique<UsdImagingDelegate>(
+            adapter->GetRenderIndex(), _sceneDelegateId);
+
+        _sceneDelegate->SetDisplayUnloadedPrimsWithBounds(
+            _displayUnloadedPrimsWithBounds);
+
         _SetRootOverrides(rootOverrides, _sceneDelegate);
     }
-    _selTracker->SetSelection(selection);
 
-    if (_taskControllerSceneIndex) {
+    {
+        TRACE_SCOPE("Task controller scene index");
+
+        // Setup task controller scene index.
+
+        bool requiresStormTasks = false;
+        if (HdLegacyRenderControlInterface * const renderControl =
+                _GetLegacyRenderControl()) {
+            requiresStormTasks = renderControl->RequiresStormTasks();
+        }
+
+        const SdfPath taskControllerPath =
+            _ComputeControllerPath(TfToken(plugin->GetDisplayName()));
+        HdxTaskControllerSceneIndex::Parameters params {
+            taskControllerPath,
+            [renderer = _renderer.Get()](const TfToken &name) {
+                HdLegacyRenderControlInterface * const renderControl =
+                    renderer->GetLegacyRenderControl();
+                if (!renderControl) { return HdAovDescriptor(); }
+                return renderControl->GetDefaultAovDescriptor(name); },
+            requiresStormTasks,
+            _gpuEnabled
+        };
+
+        _taskControllerSceneIndex = HdxTaskControllerSceneIndex::New(params);
         _taskControllerSceneIndex->SetSelectionColor(_selectionColor);
-    } else if (_taskController) {
-        _taskController->SetSelectionColor(_selectionColor);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
+        _mergingSceneIndex->InsertInputScenes(
+            {{ _taskControllerSceneIndex, taskControllerPath }});
     }
+
+    return true;
 }
 
 SdfPath
@@ -1548,25 +1676,23 @@ UsdImagingGLEngine::_ComputeControllerPath(
     return _sceneDelegateId.AppendChild(rendererName);
 }
 
-SdfPath
-UsdImagingGLEngine::_ComputeControllerPath(
-    const HdPluginRenderDelegateUniqueHandle &renderDelegate)
-{
-    return _ComputeControllerPath(renderDelegate.GetPluginId());
-}
-
 HdSceneIndexBaseRefPtr
 UsdImagingGLEngine::_AppendOverridesSceneIndices(
-    HdSceneIndexBaseRefPtr const &inputScene)
+    HdSceneIndexBaseRefPtr const &inputScene,
+    HdContainerDataSourceHandle const &)
 {
     HdSceneIndexBaseRefPtr sceneIndex = inputScene;
+
+    if (TfGetEnvSetting(USDIMAGINGGL_ENGINE_ENABLE_EXEC_SCENE_INDEX)) {
+        sceneIndex = _CreateExecSceneIndices(sceneIndex);
+    }
 
     const HdContainerDataSourceHandle prefixPathPruningInputArgs =
         HdRetainedContainerDataSource::New(
             HdsiPrefixPathPruningSceneIndexTokens->excludePathPrefixes,
             HdRetainedTypedSampledDataSource<SdfPathVector>::New(
                 _excludedPrimPaths));
-    
+
     sceneIndex = HdsiPrefixPathPruningSceneIndex::New(
         sceneIndex, prefixPathPruningInputArgs);
 
@@ -1582,118 +1708,188 @@ UsdImagingGLEngine::_AppendOverridesSceneIndices(
     // _lightPruningSceneIndex comes with empty predicate which corresponds to
     // enableSceneLights = true.
     _lightPruningSceneIndexEnableSceneLights = true;
-    
+
     sceneIndex = _rootOverridesSceneIndex =
         UsdImagingRootOverridesSceneIndex::New(sceneIndex);
+
+    sceneIndex = _legacyRenderSettingsSceneIndex =
+        UsdImagingLegacyRenderSettingsSceneIndex::New(sceneIndex);
 
     return sceneIndex;
 }
 
-void
-UsdImagingGLEngine::_CreateUsdImagingSceneIndices()
+HdSceneIndexBaseRefPtr
+UsdImagingGLEngine::_CreateExecSceneIndices(
+    const HdSceneIndexBaseRefPtr &inputScene)
 {
-    UsdImagingCreateSceneIndicesInfo info;
-    info.addDrawModeSceneIndex = _enableUsdDrawModes;
-    info.displayUnloadedPrimsWithBounds = _displayUnloadedPrimsWithBounds;
-    info.overridesSceneIndexCallback =
+    // Try to manufacture an instance of UsdExecImaging_StageSceneIndex from a
+    // registered factory object. If this cannot be done, emit an error and do
+    // not modify the input scene.
+
+    const TfType execStageSceneIndexType =
+        PlugRegistry::FindDerivedTypeByName<UsdImagingStageSceneIndexInterface>(
+            "UsdExecImaging_StageSceneIndex");
+    if (!TF_VERIFY(!execStageSceneIndexType.IsUnknown())) {
+        return inputScene;
+    }
+
+    const auto *const execSceneIndexFactory =
+        execStageSceneIndexType.GetFactory<
+            UsdImagingStageSceneIndexInterfaceFactoryBase>();
+    if (!TF_VERIFY(execSceneIndexFactory)) {
+        return inputScene;
+    }
+
+    _execStageSceneIndex = execSceneIndexFactory->New();
+    if (!TF_VERIFY(_execStageSceneIndex)) {
+        return inputScene;
+    }
+
+    // Insert a merging scene index that merges the input scene with the
+    // _execStageSceneIndex. The _execStageSceneIndex is added first so that its
+    // data sources overshadow the corresponding data sources from the input
+    // scene.
+    const HdMergingSceneIndexRefPtr mergingSceneIndex =
+        HdMergingSceneIndex::New();
+    mergingSceneIndex->AddInputScene(
+        _execStageSceneIndex,
+        SdfPath::AbsoluteRootPath());
+    mergingSceneIndex->AddInputScene(
+        inputScene,
+        SdfPath::AbsoluteRootPath());
+
+    // Insert a notice batching scene index that batches all notices
+    // originating from the UsdImagingStageSceneIndex and the
+    // UsdExecImagingStageSceneIndex. This ensures the exec scene index
+    // is able to refresh its exec request before notices are flushed
+    // to downstream scene indices.
+    _noticeBatchingStageSceneIndex = HdNoticeBatchingSceneIndex::New(
+        mergingSceneIndex);
+    _noticeBatchingStageSceneIndex->SetBatchingEnabled(true);
+
+    return _noticeBatchingStageSceneIndex;
+}
+
+HdSceneIndexBaseRefPtr
+UsdImagingGLEngine::_CreateUsdImagingSceneIndices(
+    HdContainerDataSourceHandle const &sceneIndexCreateArgs)
+{
+    HdSceneIndexBaseRefPtr sceneIndex;
+
+    UsdImagingSceneIndex::SceneIndexAppendCallbacks callbacks;
+    callbacks.overridesSceneIndexCallback =
         std::bind(
             &UsdImagingGLEngine::_AppendOverridesSceneIndices,
-            this, std::placeholders::_1);
+            this, std::placeholders::_1, std::placeholders::_2);
 
-    const UsdImagingSceneIndices sceneIndices =
-        UsdImagingCreateSceneIndices(info);
+    sceneIndex =
+        _usdImagingSceneIndex =
+            UsdImagingSceneIndex::New(sceneIndexCreateArgs, callbacks);
 
-    _stageSceneIndex =
-        sceneIndices.stageSceneIndex;
-    _postInstancingNoticeBatchingSceneIndex =
-        sceneIndices.postInstancingNoticeBatchingSceneIndex;
-    _selectionSceneIndex =
-        sceneIndices.selectionSceneIndex;
+    sceneIndex =
+        _displayStyleSceneIndex =
+             HdsiLegacyDisplayStyleOverrideSceneIndex::New(sceneIndex);
 
-    HdSceneIndexBaseRefPtr sceneIndex =
-        sceneIndices.finalSceneIndex;
-    sceneIndex = _displayStyleSceneIndex =
-        HdsiLegacyDisplayStyleOverrideSceneIndex::New(sceneIndex);
+    if (!_sceneDelegateId.IsAbsoluteRootPath()) {
+        sceneIndex =
+            HdPrefixingSceneIndex::New(sceneIndex, _sceneDelegateId);
+    }
+    
+    return sceneIndex;
+}
 
-    _sceneIndex = sceneIndex;
+HdContainerDataSourceHandle
+UsdImagingGLEngine::_GetSceneIndexCreateArgs(
+    HdRendererPluginHandle const &plugin)
+{
+    HdContainerDataSourceHandle const rendererPluginArgs =
+        plugin->GetSceneIndexCreateArgs();
+
+    HdContainerDataSourceHandle const usdImagingArgs =
+        HdRetainedContainerDataSource::New(
+            UsdImagingSceneIndexCreateArgsSchema::GetSchemaToken(),
+            UsdImagingSceneIndexCreateArgsSchema::Builder()
+                .SetAddDrawModeSceneIndex(
+                    HdRetainedTypedSampledDataSource<bool>::New(
+                        _enableUsdDrawModes))
+                .SetDisplayUnloadedPrimsWithBounds(
+                    HdRetainedTypedSampledDataSource<bool>::New(
+                        _displayUnloadedPrimsWithBounds))
+                .Build());
+
+    return HdCreateOverlayContainerDataSource(
+        rendererPluginArgs,
+        usdImagingArgs);
+}
+
+HdContainerDataSourceHandle
+UsdImagingGLEngine::_GetSceneIndexCreateArgsFromLegacyRenderControl()
+{
+    if (!_renderer) {
+        TF_CODING_ERROR("Need renderer to access render control.");
+        return nullptr;
+    }
+    
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
+        return nullptr;
+    }
+    return
+        HdSceneIndexCreateArgsSchema::Builder()
+            .SetLegacyRenderDelegateInfo(
+                HdRetainedTypedSampledDataSource<HdRenderDelegateInfo>::New(
+                    renderControl->GetRenderDelegateInfo()))
+            .Build();
 }
 
 void
-UsdImagingGLEngine::_SetRenderDelegate(
-    HdPluginRenderDelegateUniqueHandle &&renderDelegate)
+UsdImagingGLEngine::_CreateSceneIndexChainAndRenderer(
+    HdContainerDataSourceHandle const &sceneIndexCreateArgs,
+    HdRendererPluginHandle const &plugin,
+    const HdRendererCreateArgsSchema &rendererCreateArgs)
 {
-    // This relies on SetRendererPlugin to release the GIL...
+    TRACE_FUNCTION();
+    
+    HdSceneIndexBaseRefPtr sceneIndex =
+        _mergingSceneIndex =
+             HdMergingSceneIndex::New();
 
-    // Destruction
-    _DestroyHydraObjects();
+    // Setup scene indices following HdMergingSceneIndex.
 
-    _isPopulated = false;
+    const std::string rendererDisplayName = plugin->GetDisplayName();
 
-    // Creation
-    // Use the new render delegate.
-    _renderDelegate = std::move(renderDelegate);
-
-    {
+    if (!rendererDisplayName.empty()) {
         // Use the render delegate ptr (rather than 'this' ptr) for generating
         // the unique id.
         const std::string renderInstanceId =
-            TfStringPrintf("UsdImagingGLEngine_%s_%p",
-                           _renderDelegate.GetPluginId().GetText(),
-                           (void *) _renderDelegate.Get());
+            TfStringPrintf(
+                "UsdImagingGLEngine_%s_%p",
+                rendererDisplayName.c_str(), (void *) this);
 
         _appSceneIndices =
             UsdImagingGLEngine_Impl::_AppSceneIndices::New(
                 TfToken(renderInstanceId));
 
-        // Recreate the render index
-        _renderIndex.reset(
-            HdRenderIndex::New(
-                _renderDelegate.Get(), {&_hgiDriver}, renderInstanceId));
+        sceneIndex =
+            HdSceneIndexPluginRegistry::GetInstance()
+                .AppendSceneIndicesForRenderer(
+                    rendererDisplayName, sceneIndex, renderInstanceId,
+                    /* appName = */ std::string(), sceneIndexCreateArgs);
     }
 
-    if (_GetUseSceneIndices()) {
-        _CreateUsdImagingSceneIndices();
-        _renderIndex->InsertSceneIndex(_sceneIndex, _sceneDelegateId);
-    } else {
-        _sceneDelegate = std::make_unique<UsdImagingDelegate>(
-                _renderIndex.get(), _sceneDelegateId);
-
-        _sceneDelegate->SetDisplayUnloadedPrimsWithBounds(
-            _displayUnloadedPrimsWithBounds);
+    if (_IsEnabledTerminalCachingSceneIndex()) {
+        sceneIndex =
+            _cachingSceneIndex =
+            HdCachingSceneIndex::New(sceneIndex);
     }
 
-    if (_allowAsynchronousSceneProcessing) {
-        if (HdSceneIndexBaseRefPtr const si = _GetTerminalSceneIndex()) {
-            si->SystemMessage(HdSystemMessageTokens->asyncAllow, nullptr);
-        }
-    }
+    _terminalSceneIndex =
+        sceneIndex;
 
-    if (_GetUseTaskControllerSceneIndex()) {
-        const SdfPath taskControllerPath =
-            _ComputeControllerPath(_renderDelegate);
-        HdxTaskControllerSceneIndex::Parameters params {
-            taskControllerPath,
-            [renderDelegate = _renderDelegate.Get()](const TfToken &name) {
-                return renderDelegate->GetDefaultAovDescriptor(name); },
-            HdxIsStorm(_renderIndex.get()->GetRenderDelegate()),
-            _gpuEnabled
-        };
-        _taskControllerSceneIndex = HdxTaskControllerSceneIndex::New(params);
-        _renderIndex->InsertSceneIndex(
-            _taskControllerSceneIndex,
-            taskControllerPath,
-            /* needsPrefixing = */ false);
-    } else {
-        _taskController = std::make_unique<HdxTaskController>(
-            _renderIndex.get(),
-            _ComputeControllerPath(_renderDelegate),
-            _gpuEnabled);
-    }
-
-    // The task context holds on to resources in the render
-    // deletegate, so we want to destroy it first and thus
-    // create it last.
-    _engine = std::make_unique<HdEngine>();
+    _renderer =
+        plugin->CreateRenderer(
+            _terminalSceneIndex, rendererCreateArgs);
 }
 
 //----------------------------------------------------------------------------
@@ -1703,80 +1899,63 @@ UsdImagingGLEngine::_SetRenderDelegate(
 TfTokenVector
 UsdImagingGLEngine::GetRendererAovs() const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return {};
     }
 
-    if (_renderIndex->IsBprimTypeSupported(HdPrimTypeTokens->renderBuffer)) {
+    static const TfToken candidateAovs[] =
+        { HdAovTokens->primId,
+          HdAovTokens->depth,
+          HdAovTokens->normal,
+          HdAovTokens->Neye,
+          HdAovTokensMakePrimvar(TfToken("st")) };
 
-        static const TfToken candidates[] =
-            { HdAovTokens->primId,
-              HdAovTokens->depth,
-              HdAovTokens->normal,
-              HdAovTokens->Neye,
-              HdAovTokensMakePrimvar(TfToken("st")) };
-
-        TfTokenVector aovs = { HdAovTokens->color };
-        for (auto const& aov : candidates) {
-            if (_renderDelegate->GetDefaultAovDescriptor(aov).format
-                    != HdFormatInvalid) {
-                aovs.push_back(aov);
-            }
+    TfTokenVector aovs = { HdAovTokens->color };
+    for (auto const& aov : candidateAovs) {
+        const HdFormat format =
+            renderControl->GetDefaultAovDescriptor(aov).format;
+        if (format != HdFormatInvalid) {
+            aovs.push_back(aov);
         }
-        return aovs;
     }
-    return TfTokenVector();
+    return aovs;
 }
 
 bool
 UsdImagingGLEngine::SetRendererAov(TfToken const &id)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return false;
     }
 
-    if (_renderIndex) {
-        if (!_renderIndex->IsBprimTypeSupported(
-                HdPrimTypeTokens->renderBuffer)) {
-            return false;
-        }
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
+        return true;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetRenderOutputs({id});
-    } else if (_taskController) {
-        _taskController->SetRenderOutputs({id});
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetRenderOutputs({id});
     return true;
 }
 
 bool
 UsdImagingGLEngine::SetRendererAovs(TfTokenVector const &ids)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
         return false;
     }
 
-    if (_renderIndex) {
-        if (!_renderIndex->IsBprimTypeSupported(
-                HdPrimTypeTokens->renderBuffer)) {
-            return false;
-        }
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
+        return true;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetRenderOutputs(ids);
-    } else if (_taskController) {
-        _taskController->SetRenderOutputs(ids);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetRenderOutputs(ids);
     return true;
 }
 
@@ -1784,103 +1963,186 @@ HgiTextureHandle
 UsdImagingGLEngine::GetAovTexture(
     TfToken const& name) const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
-        return HgiTextureHandle();
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
+        return {};
     }
 
     VtValue aov;
-    HgiTextureHandle aovTexture;
-
-    if (_engine->GetTaskContextData(name, &aov)) {
-        if (aov.IsHolding<HgiTextureHandle>()) {
-            aovTexture = aov.Get<HgiTextureHandle>();
-        }
+    if (!renderControl->GetTaskContextData(name, &aov)) {
+        return {};
     }
-
-    return aovTexture;
+    if (!aov.IsHolding<HgiTextureHandle>()) {
+        return {};
+    }
+    return aov.Get<HgiTextureHandle>();
 }
 
 HdRenderBuffer*
 UsdImagingGLEngine::GetAovRenderBuffer(TfToken const& name) const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return nullptr;
     }
 
-    if (_taskControllerSceneIndex) {
-        const SdfPath path = _taskControllerSceneIndex->GetRenderBufferPath(name);
-        return dynamic_cast<HdRenderBuffer*>(
-            _renderIndex->GetBprim(
-                HdPrimTypeTokens->renderBuffer, path));
-    } else if (_taskController) {
-        return _taskController->GetRenderOutput(name);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return nullptr;
     }
+
+    const SdfPath path =
+        _taskControllerSceneIndex->GetRenderBufferPath(name);
+    return renderControl->GetRenderBuffer(path);
 }
 
+// Determine the kind of UI widget to create based on the type of the
+// setting's default value. Returns false (and warns) if the type is not
+// supported, in which case the setting should be skipped.
+static bool
+_ComputeRendererSettingType(UsdImagingGLRendererSetting * const r)
+{
+    if (r->defValue.IsHolding<bool>()) {
+        r->type = UsdImagingGLRendererSetting::TYPE_FLAG;
+    } else if (r->defValue.IsHolding<int>() ||
+               r->defValue.IsHolding<unsigned int>()) {
+        r->type = UsdImagingGLRendererSetting::TYPE_INT;
+    } else if (r->defValue.IsHolding<float>()) {
+        r->type = UsdImagingGLRendererSetting::TYPE_FLOAT;
+    } else if (r->defValue.IsHolding<std::string>()) {
+        r->type = UsdImagingGLRendererSetting::TYPE_STRING;
+    } else {
+        TF_WARN("Setting '%s' with type '%s' doesn't have a UI"
+                " implementation...",
+                r->name.c_str(),
+                r->defValue.GetTypeName().c_str());
+        return false;
+    }
+    return true;
+}
+    
 UsdImagingGLRendererSettingsList
 UsdImagingGLEngine::GetRendererSettingsList() const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
-        return {};
-    }
-
-    const HdRenderSettingDescriptorList descriptors =
-        _renderDelegate->GetRenderSettingDescriptors();
     UsdImagingGLRendererSettingsList ret;
 
-    for (auto const& desc : descriptors) {
-        UsdImagingGLRendererSetting r;
-        r.key = desc.key;
-        r.name = desc.name;
-        r.defValue = desc.defaultValue;
+    // Use the application render setting scene index to get the
+    // render settings advertised by the renderer plugin.
+    const HdsiApplicationRenderSettingsSceneIndexRefPtr si =
+        _GetApplicationRenderSettingsSceneIndex();
+    if (si) {
+        const HdRenderSettingDescriptorContainerSchema descriptors =
+            si->GetRenderSettingDescriptorsFromRenderer();
+        if (descriptors.IsDefined()) {
+            // The container maps each setting's key (the entry name) to a
+            // descriptor.
+            for (const TfToken &name : descriptors.GetNames()) {
+                const HdRenderSettingDescriptorSchema descriptor =
+                    descriptors.Get(name);
 
-        // Use the type of the default value to tell us what kind of
-        // widget to create...
-        if (r.defValue.IsHolding<bool>()) {
-            r.type = UsdImagingGLRendererSetting::TYPE_FLAG;
-        } else if (r.defValue.IsHolding<int>() ||
-                   r.defValue.IsHolding<unsigned int>()) {
-            r.type = UsdImagingGLRendererSetting::TYPE_INT;
-        } else if (r.defValue.IsHolding<float>()) {
-            r.type = UsdImagingGLRendererSetting::TYPE_FLOAT;
-        } else if (r.defValue.IsHolding<std::string>()) {
-            r.type = UsdImagingGLRendererSetting::TYPE_STRING;
-        } else {
-            TF_WARN("Setting '%s' with type '%s' doesn't have a UI"
-                    " implementation...",
-                    r.name.c_str(),
-                    r.defValue.GetTypeName().c_str());
-            continue;
+                UsdImagingGLRendererSetting r;
+                r.key = name;
+                if (const HdStringDataSourceHandle nameDs =
+                    descriptor.GetName()) {
+                    r.name = nameDs->GetTypedValue(0.0f);
+                }
+                if (const HdSampledDataSourceHandle defValueDs =
+                    descriptor.GetDefaultValue()) {
+                    r.defValue = defValueDs->GetValue(0.0f);
+                }
+
+                if (_ComputeRendererSettingType(&r)) {
+                    ret.push_back(r);
+                }
+            }
+            return ret;
         }
-        ret.push_back(r);
+    }
+
+    // Fallbck to getting the render setting through the
+    // HdLegacyRenderControlInterface (really a Hydra 1.0 backdoor).
+    if (HdLegacyRenderControlInterface * const renderControl =
+            _GetLegacyRenderControl()) {
+        for (const HdRenderSettingDescriptor& desc :
+                 renderControl->GetRenderSettingDescriptors()) {
+            UsdImagingGLRendererSetting r;
+            r.key = desc.key;
+            r.name = desc.name;
+            r.defValue = desc.defaultValue;
+
+            if (_ComputeRendererSettingType(&r)) {
+                ret.push_back(r);
+            }
+        }
+
+        return ret;
     }
 
     return ret;
+    
 }
 
 VtValue
 UsdImagingGLEngine::GetRendererSetting(TfToken const& id) const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
-        return VtValue();
+    // Use the application render setting scene index to see the current
+    // value the application sets it to.
+    if (const HdsiApplicationRenderSettingsSceneIndexRefPtr si =
+            _GetApplicationRenderSettingsSceneIndex()) {
+        const VtValue setting =
+            si->GetRenderSetting(
+                HdsiApplicationRenderSettingsSceneIndex::
+                RenderSettingsSource::Resolved,
+                id);
+        if (setting.IsEmpty()) {
+            if (HdLegacyRenderControlInterface * const renderControl =
+                _GetLegacyRenderControl()) {
+                for (const HdRenderSettingDescriptor& desc :
+                         renderControl->GetRenderSettingDescriptors()) {
+                    if (desc.key == id) {
+                        return desc.defaultValue;
+                    }
+                }
+            }
+        }
+        return setting;
     }
 
-    return _renderDelegate->GetRenderSetting(id);
+    // Fallbck to getting the render setting through the
+    // HdLegacyRenderControlInterface (really a Hydra 1.0 backdoor).
+    if (HdLegacyRenderControlInterface * const renderControl =
+            _GetLegacyRenderControl()) {
+        return renderControl->GetRenderSetting(id);
+    }
+
+    return {};
 }
 
 void
 UsdImagingGLEngine::SetRendererSetting(TfToken const& id, VtValue const& value)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
-        return;
+    if (_legacyRenderSettingsSceneIndex) {
+        _legacyRenderSettingsSceneIndex->SetRenderSetting(id, value);
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    _renderDelegate->SetRenderSetting(id, value);
+    // Prefer the application render settings scene index (Hydra 2.0 path);
+    // fall back to the legacy render control interface if the renderer did not
+    // advertise render setting descriptors.
+    if (const HdsiApplicationRenderSettingsSceneIndexRefPtr si =
+            _GetApplicationRenderSettingsSceneIndex()) {
+        si->SetApplicationOverrideRenderSetting(id, value);
+        return;
+    }
+
+    if (HdLegacyRenderControlInterface * const renderControl =
+            _GetLegacyRenderControl()) {
+        renderControl->SetRenderSetting(id, value);
+        return;
+    }
 }
 
 SdfPath
@@ -1889,34 +2151,45 @@ UsdImagingGLEngine::GetActiveRenderPassPrimPath() const
     HdSceneIndexBaseRefPtr const terminalSceneIndex =
         _GetTerminalSceneIndex();
     if (ARCH_UNLIKELY(!terminalSceneIndex)) {
-        return SdfPath::EmptyPath();
+        return {};
     }
 
     SdfPath activeRenderPassPath;
-    if (HdUtils::HasActiveRenderPassPrim(
+    if (!HdUtils::HasActiveRenderPassPrim(
             terminalSceneIndex, &activeRenderPassPath)) {
-        return activeRenderPassPath;
+        return {};
     }
 
-    return SdfPath::EmptyPath();
+    return activeRenderPassPath;
 }
 
 SdfPath
 UsdImagingGLEngine::GetActiveRenderSettingsPrimPath() const
 {
-    HdSceneIndexBaseRefPtr const terminalSceneIndex =
-        _GetTerminalSceneIndex();
-    if (ARCH_UNLIKELY(!terminalSceneIndex)) {
-        return SdfPath::EmptyPath();
+    if (!_appSceneIndices) {
+        return {};
+    }
+
+    // After the HdsiApplicationRenderSettingsSceneIndex,
+    // the active render settings prim path is always the same.
+    //
+    // Thus, pick it up just after the scene globals scene index.
+    // That way it corresponds to either the path coming from the
+    // UsdImagingSceneIndex or the one explicitly set by
+    // UsdImagingGLEngine::SetActiveRenderSettingsPrimPath.
+
+    HdSceneIndexBaseRefPtr const sceneIndex =
+        _appSceneIndices->sceneGlobalsSceneIndex;
+    if (!TF_VERIFY(sceneIndex)) {
+        return {};
     }
 
     SdfPath activeRenderSettingsPath;
-    if (HdUtils::HasActiveRenderSettingsPrim(
-            terminalSceneIndex, &activeRenderSettingsPath)) {
-        return activeRenderSettingsPath;
+    if (!HdUtils::HasActiveRenderSettingsPrim(
+            sceneIndex, &activeRenderSettingsPath)) {
+        return {};
     }
-
-    return SdfPath::EmptyPath();
+    return activeRenderSettingsPath;
 }
 
 /* static */
@@ -1927,14 +2200,15 @@ UsdImagingGLEngine::GetAvailableRenderSettingsPrimPaths(UsdPrim const& root)
     // live under /Render.
     static const SdfPath renderRoot("/Render");
 
-    const auto stage = root.GetStage();
+    UsdPrim render = root.GetStage()->GetPrimAtPath(renderRoot);
+    if (!render) {
+        return {};
+    }
 
     SdfPathVector paths;
-    if (UsdPrim render = stage->GetPrimAtPath(renderRoot)) {
-        for (const UsdPrim child : render.GetChildren()) {
-            if (child.IsA<UsdRenderSettings>()) {
-                paths.push_back(child.GetPrimPath());
-            }
+    for (const UsdPrim child : render.GetChildren()) {
+        if (child.IsA<UsdRenderSettings>()) {
+            paths.push_back(child.GetPrimPath());
         }
     }
     return paths;
@@ -1971,6 +2245,10 @@ UsdImagingGLEngine::SetActiveRenderSettingsPrimPath(SdfPath const &path)
         return;
     }
 
+    if (!UseUsdImagingSceneIndex()) {
+        _setActiveRenderSettingsPrimPathCalled = true;
+    }
+
     sgsi->SetActiveRenderSettingsPrimPath(path);
 }
 
@@ -1990,20 +2268,18 @@ void UsdImagingGLEngine::_SetSceneGlobalsCurrentFrame(UsdTimeCode const &time)
 void
 UsdImagingGLEngine::SetEnablePresentation(bool enabled)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetEnablePresentation(enabled);
-    } else if (_taskController) {
-        _taskController->SetEnablePresentation(enabled);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
-    
+    _taskControllerSceneIndex->SetEnablePresentation(enabled);
 }
 
 void
@@ -2011,20 +2287,19 @@ UsdImagingGLEngine::SetPresentationOutput(
     TfToken const &api,
     VtValue const &framebuffer)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
     _userFramebuffer = framebuffer;
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetPresentationOutput(api, framebuffer);
-    } else if (_taskController) {
-        _taskController->SetPresentationOutput(api, framebuffer);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetPresentationOutput(api, framebuffer);
 }
 
 // ---------------------------------------------------------------------
@@ -2034,24 +2309,24 @@ UsdImagingGLEngine::SetPresentationOutput(
 HdCommandDescriptors
 UsdImagingGLEngine::GetRendererCommandDescriptors() const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
-        return HdCommandDescriptors();
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
+        return {};
     }
-
-    return _renderDelegate->GetCommandDescriptors();
+    return renderControl->GetCommandDescriptors();
 }
 
 bool
 UsdImagingGLEngine::InvokeRendererCommand(
     const TfToken &command, const HdCommandArgs &args) const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return false;
     }
-
-    TF_PY_ALLOW_THREADS_IN_SCOPE();
-
-    return _renderDelegate->InvokeCommand(command, args);
+    return renderControl->InvokeCommand(command, args);
 }
 
 // ---------------------------------------------------------------------
@@ -2060,69 +2335,67 @@ UsdImagingGLEngine::InvokeRendererCommand(
 bool
 UsdImagingGLEngine::IsPauseRendererSupported() const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return false;
     }
-
-    return _renderDelegate->IsPauseSupported();
+    return renderControl->IsPauseSupported();
 }
 
 bool
 UsdImagingGLEngine::PauseRenderer()
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return false;
     }
-
-    TF_PY_ALLOW_THREADS_IN_SCOPE();
-
-    return _renderDelegate->Pause();
+    return renderControl->Pause();
 }
 
 bool
 UsdImagingGLEngine::ResumeRenderer()
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return false;
     }
-
-    TF_PY_ALLOW_THREADS_IN_SCOPE();
-
-    return _renderDelegate->Resume();
+    return renderControl->Resume();
 }
 
 bool
 UsdImagingGLEngine::IsStopRendererSupported() const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return false;
     }
-
-    return _renderDelegate->IsStopSupported();
+    return renderControl->IsStopSupported();
 }
 
 bool
 UsdImagingGLEngine::StopRenderer()
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return false;
     }
-
-    TF_PY_ALLOW_THREADS_IN_SCOPE();
-
-    return _renderDelegate->Stop();
+    return renderControl->Stop();
 }
 
 bool
 UsdImagingGLEngine::RestartRenderer()
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
         return false;
     }
-
-    TF_PY_ALLOW_THREADS_IN_SCOPE();
-
-    return _renderDelegate->Restart();
+    return renderControl->Restart();
 }
 
 //----------------------------------------------------------------------------
@@ -2136,8 +2409,13 @@ UsdImagingGLEngine::SetColorCorrectionSettings(
     TfToken const& ocioColorSpace,
     TfToken const& ocioLook)
 {
-    if (ARCH_UNLIKELY(!_HasRenderer()) ||
+    if (ARCH_UNLIKELY(!_renderer) ||
         !IsColorCorrectionCapable()) {
+        return;
+    }
+
+    if (!_taskControllerSceneIndex) {
+        TF_CODING_ERROR("No task controller scene index.");
         return;
     }
 
@@ -2150,13 +2428,7 @@ UsdImagingGLEngine::SetColorCorrectionSettings(
     hdParams.colorspaceOCIO = ocioColorSpace.GetString();
     hdParams.looksOCIO = ocioLook.GetString();
 
-    if (_taskControllerSceneIndex) {
-        _taskControllerSceneIndex->SetColorCorrectionParams(hdParams);
-    } else if (_taskController) {
-        _taskController->SetColorCorrectionParams(hdParams);
-    } else {
-        TF_CODING_ERROR("No task controller or task controller scene index.");
-    }
+    _taskControllerSceneIndex->SetColorCorrectionParams(hdParams);
 }
 
 bool
@@ -2172,32 +2444,34 @@ UsdImagingGLEngine::IsColorCorrectionCapable()
 VtDictionary
 UsdImagingGLEngine::GetRenderStats() const
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
-        return VtDictionary();
+    HdLegacyRenderControlInterface * const renderControl =
+        _GetLegacyRenderControl();
+    if (!renderControl) {
+        return {};
+    }
+    return renderControl->GetRenderStats();
+}
+
+Hgi *
+UsdImagingGLEngine::_GetOrCreateHgi()
+{
+    if (_gpuEnabled && !_hgi) {
+        _defaultHgi = Hgi::CreatePlatformDefaultHgi();
+        _hgi = _defaultHgi.get();
     }
 
-    return _renderDelegate->GetRenderStats();
+    return _hgi;
 }
 
 Hgi*
 UsdImagingGLEngine::GetHgi()
 {
-    if (ARCH_UNLIKELY(!_HasRenderer())) {
-        return nullptr;
-    }
-
-    return _hgi.get();
+    return _GetOrCreateHgi();
 }
 
 //----------------------------------------------------------------------------
 // Private/Protected
 //----------------------------------------------------------------------------
-
-HdRenderIndex *
-UsdImagingGLEngine::_GetRenderIndex() const
-{
-    return _renderIndex.get();
-}
 
 void
 UsdImagingGLEngine::_Execute(const UsdImagingGLRenderParams &params,
@@ -2207,7 +2481,10 @@ UsdImagingGLEngine::_Execute(const UsdImagingGLRenderParams &params,
         // Release the GIL before calling into hydra, in case any hydra plugins
         // call into python.
         TF_PY_ALLOW_THREADS_IN_SCOPE();
-        _engine->Execute(_renderIndex.get(), taskPaths);
+        if (HdLegacyRenderControlInterface * const renderControl =
+                _GetLegacyRenderControl()) {
+            renderControl->Execute(taskPaths);
+        }
     }
 }
 
@@ -2273,15 +2550,24 @@ UsdImagingGLEngine::_PreSetTime(const UsdImagingGLRenderParams& params)
 
     const int refineLevel = _GetRefineLevel(params.complexity);
 
-    if (_GetUseSceneIndices()) {
+    if (UseUsdImagingSceneIndex()) {
         // The UsdImagingStageSceneIndex has no complexity opinion.
-        // We force the value here upon all prims.
-        _displayStyleSceneIndex->SetRefineLevel({true, refineLevel});
+        // We provide a fallback value here for all prims.
+        _displayStyleSceneIndex->SetRefineLevelFallback(refineLevel);
 
-        _ScopedHydraNoticeBatch noticeBatch(
-                _postInstancingNoticeBatchingSceneIndex);
+        {
+            // The post instancing notice batching scene index will be flushed
+            // after the stage notice batching scene index (if one exists).
+            _ScopedHydraNoticeBatch noticeBatch(
+                _usdImagingSceneIndex->
+                    GetPostInstancingNoticeBatchingSceneIndex());
 
-        _stageSceneIndex->ApplyPendingUpdates();
+            _usdImagingSceneIndex->ApplyPendingUpdates();
+            if (_execStageSceneIndex) {
+                _execStageSceneIndex->ApplyPendingUpdates();
+                _noticeBatchingStageSceneIndex->Flush();
+            }
+        }
     } else {
         // Set the fallback refine level; if this changes from the
         // existing value, all prim refine levels will be dirtied.
@@ -2313,7 +2599,6 @@ UsdImagingGLEngine::_UpdateHydraCollection(
 
     // choose repr
     HdReprSelector reprSelector = HdReprSelector(HdReprTokens->smoothHull);
-    const bool refined = params.complexity > 1.0;
 
     if (params.drawMode == UsdImagingGLDrawMode::DRAW_POINTS) {
         reprSelector = HdReprSelector(HdReprTokens->points);
@@ -2324,16 +2609,13 @@ UsdImagingGLEngine::_UpdateHydraCollection(
     } else if (
         params.drawMode == UsdImagingGLDrawMode::DRAW_WIREFRAME_ON_SURFACE) {
         // Wireframe on surface
-        reprSelector = HdReprSelector(refined ?
-            HdReprTokens->refinedWireOnSurf : HdReprTokens->wireOnSurf);
+        reprSelector = HdReprSelector(HdReprTokens->refinedWireOnSurf);
     } else if (params.drawMode == UsdImagingGLDrawMode::DRAW_WIREFRAME) {
         // Wireframe
-        reprSelector = HdReprSelector(refined ?
-            HdReprTokens->refinedWire : HdReprTokens->wire);
+        reprSelector = HdReprSelector(HdReprTokens->refinedWire);
     } else {
         // Smooth shading
-        reprSelector = HdReprSelector(refined ?
-            HdReprTokens->refined : HdReprTokens->smoothHull);
+        reprSelector = HdReprSelector(HdReprTokens->refined);
     }
 
     // By default our main collection will be called geometry
@@ -2478,7 +2760,7 @@ UsdImagingGLEngine::_GetDefaultRendererPluginId()
 UsdImagingDelegate *
 UsdImagingGLEngine::_GetSceneDelegate() const
 {
-    if (_GetUseSceneIndices()) {
+    if (UseUsdImagingSceneIndex()) {
         // XXX(USD-7118): this API needs to be removed for full
         // scene index support.
         TF_CODING_ERROR("_GetSceneDelegate API is unsupported");
@@ -2488,31 +2770,61 @@ UsdImagingGLEngine::_GetSceneDelegate() const
     }
 }
 
-HdEngine *
-UsdImagingGLEngine::_GetHdEngine()
-{
-    return _engine.get();
-}
-
-HdxTaskController *
-UsdImagingGLEngine::_GetTaskController() const
-{
-    return _taskController.get();
-}
-
 HdSceneIndexBaseRefPtr
 UsdImagingGLEngine::_GetTerminalSceneIndex() const
 {
-    if (!_renderIndex) {
-        return nullptr;
-    }
-    return _renderIndex->GetTerminalSceneIndex();
+    return _terminalSceneIndex;
 }
 
-bool
-UsdImagingGLEngine::_HasRenderer() const
+HdLegacyRenderControlInterface *
+UsdImagingGLEngine::_GetLegacyRenderControl() const
 {
-    return bool(_renderDelegate);
+    if (ARCH_UNLIKELY(!_renderer)) {
+        return nullptr;
+    }
+
+    HdLegacyRenderControlInterface * const renderControl =
+        _renderer->GetLegacyRenderControl();
+
+    if (!renderControl) {
+        TF_CODING_ERROR("Expected render control interface.");
+    }
+
+    return renderControl;
+}
+
+HdsiApplicationRenderSettingsSceneIndexRefPtr
+UsdImagingGLEngine::_GetApplicationRenderSettingsSceneIndex() const
+{
+    if (!_appSceneIndices) {
+        return nullptr;
+    }
+    return _appSceneIndices->applicationRenderSettingsSceneIndex;
+}
+
+SdfPath
+UsdImagingGLEngine::_GetSceneIndexPrimPathFromPrimId(const int primId) const
+{
+    HdSceneIndexBaseRefPtr const si = _GetTerminalSceneIndex();
+    if (!si) {
+        return {};
+    }
+
+    // Prefer prim id from terminal scene index.
+    if (HdPathDataSourceHandle const ds =
+            HdSceneGlobalsSchema::GetFromSceneIndex(si)
+                .GetPrimIdToPath()
+                .GetElement(primId)) {
+        return ds->GetTypedValue(0.0f);
+    }
+
+    // Fall back to the render index's own prim id table.
+    if (HdLegacyRenderControlInterface * const renderControl =
+            _GetLegacyRenderControl()) {
+        return renderControl->GetRprimPathFromPrimId(primId);
+    }
+
+    return {};
 }
 
 bool
@@ -2567,6 +2879,31 @@ UsdImagingGLEngine::PollForAsynchronousUpdates() const
     }
 
     return false;
+}
+
+bool
+UsdImagingGLEngine::UseUsdImagingSceneIndex()
+{
+    static bool result =
+        TfGetEnvSetting(USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX);
+
+    // Provide a single-shot deprecation notice.
+    if (!result) {
+        static std::once_flag once;
+        std::call_once(once, []() {
+            if (TfGetEnvSetting(
+                USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX_DEPRECATION_WARNING)) {
+                TF_WARN("*** Warning: USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX "
+                    "is overridden to 0.  This code path is deprecated, "
+                    "and will be removed in a future release of USD.  This "
+                    "deprecation notice can be suppressed by setting "
+                   "USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX_DEPRECATION_WARNING"
+                    "to '0'. ***");
+            }
+        });
+    }
+
+    return result;
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -52,7 +52,7 @@ TF_REGISTRY_FUNCTION(TfEnum)
     TF_ADD_ENUM_NAME(TsTangentAlgorithmAutoEase, "Auto Ease");
 }
 
-bool TsLoopParams::operator==(const TsLoopParams &other) const
+bool Ts_LoopParams::operator==(const Ts_LoopParams &other) const
 {
     return
         protoStart == other.protoStart
@@ -62,30 +62,49 @@ bool TsLoopParams::operator==(const TsLoopParams &other) const
         && valueOffset == other.valueOffset;
 }
 
-bool TsLoopParams::operator!=(const TsLoopParams &other) const
+bool Ts_LoopParams::operator!=(const Ts_LoopParams &other) const
 {
     return !(*this == other);
 }
 
-GfInterval TsLoopParams::GetPrototypeInterval() const
+GfInterval Ts_LoopParams::GetPrototypeInterval() const
 {
-    return GfInterval(
-        protoStart, protoEnd,
-        /* minClosed = */ true, /* maxClosed = */ false);
+    if (protoEnd > protoStart && (numPreLoops > 0 || numPostLoops > 0)) {
+        return GfInterval(
+            protoStart, protoEnd,
+            /* minClosed = */ true, /* maxClosed = */ false);
+    }
+
+    // Return empty interval. The inner loop's parameters indicate that the
+    // inner loop doesn't exist.
+    return GfInterval();
 }
 
-GfInterval TsLoopParams::GetLoopedInterval() const
+GfInterval Ts_LoopParams::GetLoopedInterval() const
 {
-    const TsTime protoSpan = protoEnd - protoStart;
-    return GfInterval(
-        protoStart - numPreLoops * protoSpan,
-        protoEnd + numPostLoops * protoSpan);
+    if (protoEnd > protoStart && (numPreLoops > 0 || numPostLoops > 0)) {
+        const TsTime protoSpan = protoEnd - protoStart;
+        return GfInterval(
+            protoStart - numPreLoops * protoSpan,
+            protoEnd + numPostLoops * protoSpan);
+    }
+    
+    // Return empty interval. The inner loop's parameters indicate that the
+    // inner loop doesn't exist.
+    return GfInterval();
 }
 
 TsExtrapolation::TsExtrapolation() = default;
 
 TsExtrapolation::TsExtrapolation(TsExtrapMode modeIn)
     : mode(modeIn)
+{
+}
+
+TsExtrapolation::TsExtrapolation(TsExtrapMode modeIn,
+                                 double slopeIn)
+    : mode(modeIn)
+    , slope(slopeIn)
 {
 }
 
@@ -111,9 +130,9 @@ bool TsExtrapolation::IsLooping() const
 
 // Instantiate the supported samples classes
 #define TS_SAMPLE_EXPLICIT_INST(unused, tuple)                          \
-    template class TS_API                                               \
+    template class                                                      \
         TsSplineSamples< TS_SPLINE_VALUE_CPP_TYPE(tuple) >;             \
-    template class TS_API                                               \
+    template class                                                      \
         TsSplineSamplesWithSources< TS_SPLINE_VALUE_CPP_TYPE(tuple) >;
 
 TF_PP_SEQ_FOR_EACH(TS_SAMPLE_EXPLICIT_INST, ~, TS_SPLINE_SAMPLE_VERTEX_TYPES)

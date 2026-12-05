@@ -32,11 +32,12 @@ HgiVulkanBlitCmds::HgiVulkanBlitCmds(HgiVulkan* hgi)
 HgiVulkanBlitCmds::~HgiVulkanBlitCmds() = default;
 
 void
-HgiVulkanBlitCmds::PushDebugGroup(const char* label)
+HgiVulkanBlitCmds::PushDebugGroup(
+        const char* label,
+        const GfVec4f& color)
 {
     _CreateCommandBuffer();
-    HgiVulkanBeginLabel(_hgi->GetPrimaryDevice(), _commandBuffer, label,
-        { 0.99607843137, 0.87450980392, 0.0, 1.0 });
+    HgiVulkanBeginLabel(_hgi->GetPrimaryDevice(), _commandBuffer, label, color);
 }
 
 void
@@ -44,6 +45,16 @@ HgiVulkanBlitCmds::PopDebugGroup()
 {
     _CreateCommandBuffer();
     HgiVulkanEndLabel(_hgi->GetPrimaryDevice(), _commandBuffer);
+}
+
+void
+HgiVulkanBlitCmds::InsertDebugMarker(
+        const char* label,
+        const GfVec4f& color)
+{
+    _CreateCommandBuffer();
+    HgiVulkanInsertDebugMarker(_hgi->GetPrimaryDevice(), _commandBuffer, label,
+        color);
 }
 
 static
@@ -143,9 +154,8 @@ HgiVulkanBlitCmds::CopyTextureGpuToCpu(
     const VkImageLayout oldLayout = srcTexture->GetImageLayout();
     const auto [srcAccess, srcStage] =
         _GetOldAccessAndPipelineStageFlags(oldLayout);
-    HgiVulkanTexture::TransitionImageBarrier(
+    srcTexture->LayoutBarrier(
         _commandBuffer,
-        srcTexture,
         oldLayout,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, // transition tex to this layout
         srcAccess,
@@ -161,6 +171,16 @@ HgiVulkanBlitCmds::CopyTextureGpuToCpu(
     HgiVulkanBuffer* stagingBuffer = srcTexture->GetStagingBuffer();
     TF_VERIFY(src && stagingBuffer);
 
+    VkBufferMemoryBarrier before = srcTexture->GetStagingBuffer()->GetBarrier(
+        VK_ACCESS_HOST_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdPipelineBarrier(_commandBuffer->GetVulkanCommandBuffer(),
+        VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        0, nullptr,
+        1, &before,
+        0, nullptr);
+
     vkCmdCopyImageToBuffer(
         _commandBuffer->GetVulkanCommandBuffer(),
         srcTexture->GetImage(),
@@ -172,15 +192,25 @@ HgiVulkanBlitCmds::CopyTextureGpuToCpu(
     // Transition image back to what it was.
     VkAccessFlags access = HgiVulkanTexture::GetDefaultAccessFlags(
         srcTexture->GetDescriptor().usage);
-    HgiVulkanTexture::TransitionImageBarrier(
+    srcTexture->LayoutBarrier(
         _commandBuffer,
-        srcTexture,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         oldLayout,                           // transition tex to this layout
         HgiVulkanTexture::NO_PENDING_WRITES, // no pending writes
         access,                              // type of access
         VK_PIPELINE_STAGE_TRANSFER_BIT,      // producer stage
         VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT); // consumer stage
+
+    VkBufferMemoryBarrier after = srcTexture->GetStagingBuffer()->GetBarrier(
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+
+    vkCmdPipelineBarrier(_commandBuffer->GetVulkanCommandBuffer(),
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT,
+        0,
+        0, nullptr,
+        1, &after,
+        0, nullptr);
 
     // Offset into the dst buffer
     char* dst = ((char*) copyOp.cpuDestinationBuffer) +
@@ -338,9 +368,8 @@ void HgiVulkanBlitCmds::BlitTexture(HgiTextureHandle src, HgiTextureHandle dst)
     const VkImageLayout oldLayoutSrc = srcTexture->GetImageLayout();
     const auto [srcAccessSrc, srcStageSrc] =
         _GetOldAccessAndPipelineStageFlags(oldLayoutSrc);
-    HgiVulkanTexture::TransitionImageBarrier(
+    srcTexture->LayoutBarrier(
         _commandBuffer,
-        srcTexture,
         oldLayoutSrc,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         srcAccessSrc,
@@ -352,9 +381,8 @@ void HgiVulkanBlitCmds::BlitTexture(HgiTextureHandle src, HgiTextureHandle dst)
     const VkImageLayout oldLayoutDst = dstTexture->GetImageLayout();
     const auto [srcAccessDst, srcStageDst] =
         _GetOldAccessAndPipelineStageFlags(oldLayoutDst);
-    HgiVulkanTexture::TransitionImageBarrier(
+    dstTexture->LayoutBarrier(
         _commandBuffer,
-        dstTexture,
         oldLayoutDst,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         srcAccessDst,
@@ -374,9 +402,8 @@ void HgiVulkanBlitCmds::BlitTexture(HgiTextureHandle src, HgiTextureHandle dst)
     // Transition src image back to what it was.
     const VkAccessFlags accessSrc = HgiVulkanTexture::GetDefaultAccessFlags(
         srcTexture->GetDescriptor().usage);
-    HgiVulkanTexture::TransitionImageBarrier(
+    srcTexture->LayoutBarrier(
         _commandBuffer,
-        srcTexture,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         oldLayoutSrc,
         HgiVulkanTexture::NO_PENDING_WRITES,
@@ -387,9 +414,8 @@ void HgiVulkanBlitCmds::BlitTexture(HgiTextureHandle src, HgiTextureHandle dst)
     // Transition dst image back to what it was.
     const VkAccessFlags accessDst = HgiVulkanTexture::GetDefaultAccessFlags(
         dstTexture->GetDescriptor().usage);
-    HgiVulkanTexture::TransitionImageBarrier(
+    dstTexture->LayoutBarrier(
         _commandBuffer,
-        dstTexture,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         oldLayoutDst,
         VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -436,7 +462,8 @@ void HgiVulkanBlitCmds::CopyBufferCpuToGpu(
     // Schedule copy data from staging buffer to device-local buffer if needed.
     // With UMA/ReBAR, the staging address is already the device buffer, so no
     // additional copy is necessary.
-    if (!_hgi->GetCapabilities()->IsSet(HgiDeviceCapabilitiesBitsUnifiedMemory)) {
+    if (!_hgi->GetCapabilities()->IsSet(HgiDeviceCapabilitiesBitsUnifiedMemory)
+        && !(buffer->GetDescriptor().usage & HgiBufferUsageUpload)) {
         HgiVulkanBuffer* stagingBuffer = buffer->GetStagingBuffer();
         TF_VERIFY(stagingBuffer);
 
@@ -545,9 +572,8 @@ HgiVulkanBlitCmds::CopyTextureToBuffer(HgiTextureToBufferOp const& copyOp)
     VkImageLayout oldLayout = srcTexture->GetImageLayout();
     const auto [srcAccess, srcStage] =
         _GetOldAccessAndPipelineStageFlags(oldLayout);
-    HgiVulkanTexture::TransitionImageBarrier(
+    srcTexture->LayoutBarrier(
         _commandBuffer,
-        srcTexture,
         /*oldLayout*/oldLayout,
         /*newLayout*/VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         /*producerAccess*/srcAccess,
@@ -592,9 +618,8 @@ HgiVulkanBlitCmds::CopyTextureToBuffer(HgiTextureToBufferOp const& copyOp)
     // Transition image layout back to original layout.
     const VkAccessFlags access = HgiVulkanTexture::GetDefaultAccessFlags(
         srcTexture->GetDescriptor().usage);
-    HgiVulkanTexture::TransitionImageBarrier(
+    srcTexture->LayoutBarrier(
         _commandBuffer,
-        srcTexture,
         /*oldLayout*/VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         /*newLayout*/oldLayout,
         /*producerAccess*/VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -634,9 +659,8 @@ HgiVulkanBlitCmds::CopyBufferToTexture(HgiBufferToTextureOp const& copyOp)
     VkImageLayout oldLayout = dstTexture->GetImageLayout();
     const auto [srcAccess, srcStage] =
         _GetOldAccessAndPipelineStageFlags(oldLayout);
-    HgiVulkanTexture::TransitionImageBarrier(
+    dstTexture->LayoutBarrier(
         _commandBuffer,
-        dstTexture,
         /*oldLayout*/oldLayout,
         /*newLayout*/VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         /*producerAccess*/srcAccess,
@@ -680,9 +704,8 @@ HgiVulkanBlitCmds::CopyBufferToTexture(HgiBufferToTextureOp const& copyOp)
     // Transition image layout back to original layout.
     const VkAccessFlags access = HgiVulkanTexture::GetDefaultAccessFlags(
         dstTexture->GetDescriptor().usage);
-    HgiVulkanTexture::TransitionImageBarrier(
+    dstTexture->LayoutBarrier(
         _commandBuffer,
-        dstTexture,
         /*oldLayout*/VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         /*newLayout*/oldLayout,
         /*producerAccess*/VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -726,9 +749,8 @@ HgiVulkanBlitCmds::GenerateMipMaps(HgiTextureHandle const& texture)
     const VkImageLayout oldLayout = vkTex->GetImageLayout();
     const auto [srcAccess, srcStage] =
         _GetOldAccessAndPipelineStageFlags(oldLayout);
-    HgiVulkanTexture::TransitionImageBarrier(
+    vkTex->LayoutBarrier(
         _commandBuffer,
-        vkTex,
         oldLayout,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         srcAccess,
@@ -758,9 +780,8 @@ HgiVulkanBlitCmds::GenerateMipMaps(HgiTextureHandle const& texture)
         imageBlit.dstOffsets[1].z = 1;
 
         // Transition current mip level to image blit destination
-        HgiVulkanTexture::TransitionImageBarrier(
+        vkTex->LayoutBarrier(
             _commandBuffer,
-            vkTex,
             oldLayout,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             srcAccess,
@@ -781,9 +802,8 @@ HgiVulkanBlitCmds::GenerateMipMaps(HgiTextureHandle const& texture)
             VK_FILTER_LINEAR);
 
         // Prepare current mip level as image blit source for next level
-        HgiVulkanTexture::TransitionImageBarrier(
+        vkTex->LayoutBarrier(
             _commandBuffer,
-            vkTex,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -796,9 +816,8 @@ HgiVulkanBlitCmds::GenerateMipMaps(HgiTextureHandle const& texture)
     // Return all mips from TRANSFER_SRC to their original layout
     const VkAccessFlags access = HgiVulkanTexture::GetDefaultAccessFlags(
         vkTex->GetDescriptor().usage);
-    HgiVulkanTexture::TransitionImageBarrier(
+    vkTex->LayoutBarrier(
         _commandBuffer,
-        vkTex,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         oldLayout,
         VK_ACCESS_TRANSFER_READ_BIT,

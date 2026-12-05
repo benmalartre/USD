@@ -34,14 +34,17 @@ def _PopulateValidatorAndSuitesByPlugin():
     validationRegistry = UsdValidation.ValidationRegistry()
     validatorsByPlugin = {}
     for metadata in validationRegistry.GetAllValidatorMetadata():
-        plugName = metadata.plugin.name
+        # If validator doesn't belong to a specific plugin, we group these under 
+        # "Uncategorized" plugin group
+        plugName = metadata.plugin.name if metadata.plugin else "Uncategorized"
         validatorsByPlugin.setdefault(plugName, [])
         # Validator name implicitly has plugin name as prefix, for ui purposes
-        # we will strip that out
+        # we will strip that out, but for uncategorized validators we want to
+        # keep the full names.
+        validatorName = (metadata.name.split(":")[1] 
+            if plugName != "Uncategorized" else metadata.name)
         validatorsByPlugin[plugName].append(
-            (metadata.name.split(":")[1],
-             metadata.isSuite,
-             metadata.doc))
+            (validatorName, metadata.isSuite, metadata.doc))
     return validatorsByPlugin
 
 class WordWrapDelegate(QtWidgets.QStyledItemDelegate):
@@ -74,7 +77,7 @@ class ValidatorPluginsWidget(QtWidgets.QWidget):
         self.tree.setAlternatingRowColors(True)
         self.tree.setItemDelegate(WordWrapDelegate(self.tree))
         self.tree.header().setSectionResizeMode(
-            QtWidgets.QHeaderView.ResizeToContents)
+            QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self.tree.header().setStretchLastSection(False)
         self.tree.itemChanged.connect(self._onItemChanged)
 
@@ -85,28 +88,96 @@ class ValidatorPluginsWidget(QtWidgets.QWidget):
         for pluginName in validatorsByPlugin:
             pluginItem = self.makeCheckableItem(
                 allSelectorItem, pluginName, role="plugin")
-            pluginItem.setText(
-                1, f"Validators registered by {pluginName} plugin.")
+            if pluginName == "Uncategorized":
+                pluginItem.setText(
+                    1, "Validators that don't belong to a specific plugin.")
+            else:
+                pluginItem.setText(
+                    1, f"Validators registered by {pluginName} plugin.")
             for validatorName, isSuite, doc in validatorsByPlugin[pluginName]:
                 childItem = self.makeCheckableItem(pluginItem, validatorName)
                 if isSuite:
-                    childItem.setData(0, QtCore.Qt.UserRole, "suite")
+                    childItem.setData(0, QtCore.Qt.ItemDataRole.UserRole, "suite")
                     doc = "(Suite) " + (doc if doc else "")
                 childItem.setText(1, doc if doc else "")
                 childItem.setToolTip(1, doc if doc else "")
 
-        self.tree.sortItems(0, QtCore.Qt.AscendingOrder)
+        self.tree.sortItems(0, QtCore.Qt.SortOrder.AscendingOrder)
+        self._moveUncategorizedToBottom()
+
+        from pxr import Tf, UsdValidation
+        self._noticeKeys = [
+            Tf.Notice.RegisterGlobally(
+                UsdValidation.Notice.DidRegisterValidator,
+                self._onValidatorRegistered),
+            Tf.Notice.RegisterGlobally(
+                UsdValidation.Notice.DidRegisterValidatorSuite,
+                self._onValidatorRegistered)
+        ]
 
         layout.addWidget(self.tree)
 
+    def _findPluginItem(self, pluginName):
+        allSelectorItem = self.tree.invisibleRootItem().child(0)
+        for i in range(allSelectorItem.childCount()):
+            child = allSelectorItem.child(i)
+            if child.text(0) == pluginName:
+                return child
+        return None
+
+    def _findOrCreatePluginItem(self, pluginName):
+        foundPluginItem = self._findPluginItem(pluginName)
+        if foundPluginItem:
+            return foundPluginItem
+        allSelectorItem = self.tree.invisibleRootItem().child(0)
+        newItem = self.makeCheckableItem(
+            allSelectorItem, pluginName, role="plugin")
+        if pluginName == "Uncategorized":
+            newItem.setText(
+                1, "Validators that don't belong to a specific plugin.")
+        else:
+            newItem.setText(
+                1, f"Validators registered by {pluginName} plugin.")
+        return newItem
+
+    def _onValidatorRegistered(self, notice, sender):
+        # When a new validator or suite is registered, we need to add it to the
+        # tree. We need to insert the validator queried from the notice object
+        # at appropriate position. Since all such validators are non-plugin
+        # validators, we will add them under "Uncategorized" plugin group.
+        from pxr import UsdValidation
+        if isinstance(notice, UsdValidation.Notice.DidRegisterValidator):
+            isSuite = False
+            metadata = notice.GetValidator().GetMetadata()
+        else:
+            isSuite = True
+            metadata = notice.GetValidatorSuite().GetMetadata()
+        groupItem = self._findOrCreatePluginItem("Uncategorized")
+        childItem = self.makeCheckableItem(groupItem, metadata.name)
+        doc = metadata.doc if metadata.doc else ""
+        if isSuite:
+            childItem.setData(0, QtCore.Qt.ItemDataRole.UserRole, "suite")
+            doc = "(Suite) " + doc
+        childItem.setText(1, doc if doc else "")
+        childItem.setToolTip(1, doc if doc else "")
+        self.tree.sortItems(0, QtCore.Qt.SortOrder.AscendingOrder)
+        self._moveUncategorizedToBottom()
+
+    def _moveUncategorizedToBottom(self):
+        allSelectorItem = self.tree.invisibleRootItem().child(0)
+        for i in range(allSelectorItem.childCount()):
+            if allSelectorItem.child(i).text(0) == "Uncategorized":
+                allSelectorItem.addChild(allSelectorItem.takeChild(i))
+                break
+
     def makeCheckableItem(self, parent, text, role=None):
         item = QtWidgets.QTreeWidgetItem(parent, [text])
-        item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
-        item.setCheckState(0, QtCore.Qt.Unchecked)
+        item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+        item.setCheckState(0, QtCore.Qt.CheckState.Unchecked)
         if role == "plugin":
-            item.setData(0, QtCore.Qt.UserRole, "plugin")
+            item.setData(0, QtCore.Qt.ItemDataRole.UserRole, "plugin")
         elif role == "all":
-            item.setData(0, QtCore.Qt.UserRole, "all")
+            item.setData(0, QtCore.Qt.ItemDataRole.UserRole, "all")
         return item
 
     def _filterPluginsAndValidators(self, text):
@@ -134,7 +205,7 @@ class ValidatorPluginsWidget(QtWidgets.QWidget):
 
     def _onItemChanged(self, item, column):
         # Special toggling for everything
-        if item.data(0, QtCore.Qt.UserRole) == "all":
+        if item.data(0, QtCore.Qt.ItemDataRole.UserRole) == "all":
             # Everything was changed
             state = item.checkState(0)
             for i in range(item.childCount()):
@@ -145,7 +216,7 @@ class ValidatorPluginsWidget(QtWidgets.QWidget):
             return
         
         # Special toggling for a specific plugin
-        if item.data(0, QtCore.Qt.UserRole) == "plugin":
+        if item.data(0, QtCore.Qt.ItemDataRole.UserRole) == "plugin":
             state = item.checkState(0)
             for i in range(item.childCount()):
                 item.child(i).setCheckState(0, state)
@@ -157,7 +228,7 @@ class ValidatorPluginsWidget(QtWidgets.QWidget):
             return
         pluginName = parent.text(0)
         validatorName = item.text(0)
-        enabled = item.checkState(0) == QtCore.Qt.Checked
+        enabled = item.checkState(0) == QtCore.Qt.CheckState.Checked
         self.validatorToggled.emit(
             pluginName, validatorName, item.text(1), enabled)
 
@@ -185,7 +256,7 @@ class SelectedValidatorsWidget(QtWidgets.QWidget):
             item = QtWidgets.QTreeWidgetItem(pluginItem, [validatorName])
             item.setToolTip(0, description if description else "")
         self.tree.expandAll()
-        self.tree.sortItems(0, QtCore.Qt.AscendingOrder)
+        self.tree.sortItems(0, QtCore.Qt.SortOrder.AscendingOrder)
         self._filterSelectedValidators(self.search.text())
 
     def removeValidator(self, pluginName, validatorName):
@@ -198,7 +269,7 @@ class SelectedValidatorsWidget(QtWidgets.QWidget):
         if pluginItem.childCount() == 0:
             index = self.tree.indexOfTopLevelItem(pluginItem)
             self.tree.takeTopLevelItem(index)
-        self.tree.sortItems(0, QtCore.Qt.AscendingOrder)
+        self.tree.sortItems(0, QtCore.Qt.SortOrder.AscendingOrder)
         self._filterSelectedValidators(self.search.text())
 
     def getSelectedValidators(self):
@@ -209,7 +280,12 @@ class SelectedValidatorsWidget(QtWidgets.QWidget):
             pluginName = pluginItem.text(0)
             for j in range(pluginItem.childCount()):
                 validatorName = pluginItem.child(j).text(0)
-                selectedValidators.append(f"{pluginName}:{validatorName}")
+                if pluginName == "Uncategorized":
+                    # For uncategorized validators, we keep the full name which
+                    # already has plugin prefix if any.
+                    selectedValidators.append(validatorName)
+                else:
+                    selectedValidators.append(f"{pluginName}:{validatorName}")
         return selectedValidators
 
     def _filterSelectedValidators(self, text):
@@ -234,7 +310,7 @@ class SelectedValidatorsWidget(QtWidgets.QWidget):
             pluginItem.setHidden(not pluginItemMatches)
 
     def _findPluginItem(self, pluginName):
-        items = self.tree.findItems(pluginName, QtCore.Qt.MatchExactly, 0)
+        items = self.tree.findItems(pluginName, QtCore.Qt.MatchFlag.MatchExactly, 0)
         return items[0] if items else None
 
     def _findOrCreatePluginItem(self, pluginName):
@@ -271,7 +347,7 @@ class OptionsWidget(QtWidgets.QWidget):
         layout.addWidget(self.primsSetFromSelection)
         self.primsSetFromSelection.stateChanged.connect(
             lambda state: self.includeDescendantPrims.setEnabled(
-                state == QtCore.Qt.Checked))
+                QtCore.Qt.CheckState(state) == QtCore.Qt.CheckState.Checked))
 
         self.includeDescendantPrims = QtWidgets.QCheckBox(
             "Include descendant prims")
@@ -386,7 +462,7 @@ class ResultWidget(QtWidgets.QWidget):
             ["Validator Name", "Error Name", "Error Sites", "Message", "Type"])
         self.resultTable.horizontalHeader().setStretchLastSection(False)
         self.resultTable.horizontalHeader().setSectionResizeMode(
-            QtWidgets.QHeaderView.Stretch)
+            QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.resultTable.setVisible(False)
         self.resultTable.selectionModel().selectionChanged.connect(
             self._onRowsSelected)
@@ -417,11 +493,11 @@ class ResultWidget(QtWidgets.QWidget):
             nameItem = QtWidgets.QTableWidgetItem(
                 error.GetValidator().GetMetadata().name)
             nameItem.setToolTip(error.GetValidator().GetMetadata().name)
-            nameItem.setFlags(nameItem.flags() & ~QtCore.Qt.ItemIsEditable)
+            nameItem.setFlags(nameItem.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
 
             errorNameItem = QtWidgets.QTableWidgetItem(error.GetName())
             errorNameItem.setToolTip(error.GetName())
-            errorNameItem.setFlags(errorNameItem.flags() & ~QtCore.Qt.ItemIsEditable)
+            errorNameItem.setFlags(errorNameItem.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
 
             errorSites = error.GetSites()
             errorSitePaths = []
@@ -440,14 +516,14 @@ class ResultWidget(QtWidgets.QWidget):
                         errorSitePaths.append(
                             error.GetStage().GetRootLayer().identifier)
             errorSiteItem = QtWidgets.QTableWidgetItem("\n".join(errorSitePaths))
-            errorSiteItem.setFlags(errorSiteItem.flags() & ~QtCore.Qt.ItemIsEditable)
+            errorSiteItem.setFlags(errorSiteItem.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
 
             errorMsgItem = QtWidgets.QTableWidgetItem(error.GetMessage())
             errorMsgItem.setToolTip(error.GetMessage())
-            errorMsgItem.setFlags(errorMsgItem.flags() & ~QtCore.Qt.ItemIsEditable)
+            errorMsgItem.setFlags(errorMsgItem.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
 
             typeItem = QtWidgets.QTableWidgetItem(error.GetType().name)
-            typeItem.setFlags(typeItem.flags() & ~QtCore.Qt.ItemIsEditable)
+            typeItem.setFlags(typeItem.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
 
             self.resultTable.setItem(row, 0, nameItem)
             self.resultTable.setItem(row, 1, errorNameItem)
@@ -459,11 +535,11 @@ class ResultWidget(QtWidgets.QWidget):
             self.resultTable.setItemDelegateForColumn(4, ErrorTypeDelegate(self.resultTable))
 
         header = self.resultTable.horizontalHeader()
-        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Interactive)
-        header.setSectionResizeMode(1, QtWidgets.QHeaderView.Interactive)
-        header.setSectionResizeMode(2, QtWidgets.QHeaderView.Interactive)
-        header.setSectionResizeMode(3, QtWidgets.QHeaderView.Interactive)
-        header.setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self._filterResultRows(self.search.text())
 
     def _filterResultRows(self, text):
@@ -554,11 +630,11 @@ class ValidationWidget(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
 
         # Vertical splitter to divide selectors/options and results
-        verticalSplitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        verticalSplitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         layout.addWidget(verticalSplitter)
 
         # Horizontal splitter for plugins and selected/options
-        topSplitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        topSplitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
 
         self.plugins = ValidatorPluginsWidget()
         topSplitter.addWidget(self.plugins)
@@ -567,7 +643,7 @@ class ValidationWidget(QtWidgets.QWidget):
         # Validation Content
         rightContainer = QtWidgets.QGroupBox("Validation Context")
 
-        rightSplitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal, rightContainer)
+        rightSplitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal, rightContainer)
         
         self.selected = SelectedValidatorsWidget(rightContainer)
         rightSplitter.addWidget(self.selected)

@@ -101,33 +101,31 @@ public:
     /// The caller is responsible for the lifetime (destruction) of the buffer.
     HGIVULKAN_API
     static std::unique_ptr<HgiVulkanBuffer> CreateStagingBuffer(
-        HgiVulkanDevice* device,
+        HgiVulkan* hgi,
         HgiBufferDesc const& desc);
 
-    /// Returns a device local, host writeable pointer to the buffer allocaiton,
-    /// if UMA or equivalent like ReBAR is available.
+    /// Returns a device local, host writeable pointer to the buffer allocation.
     /// Writing sequentially to this pointer should be the fastest way to write
     /// to device memory.
+    /// This should only be called on buffers with usage HgiBufferUsageUpload
+    /// or on UMA/ReBAR enabled systems.
     HGIVULKAN_API
-    HgiVulkanMappedBufferUniquePointer GetUmaPointer() const;
+    HgiVulkanMappedBufferUniquePointer Map() const;
+
+    // Returns a VkBufferMemoryBarrier for the buffer.
+    HGIVULKAN_API
+    VkBufferMemoryBarrier GetBarrier(
+        VkAccessFlags srcAccess,
+        VkAccessFlags dstAccess) const;
 
 protected:
     friend class HgiVulkan;
 
     // Constructor for making buffers
     HGIVULKAN_API
-        HgiVulkanBuffer(
-            HgiVulkan* hgi,
-            HgiVulkanDevice* device,
-            HgiBufferDesc const& desc);
-
-    // Constructor for making staging buffers
-    HGIVULKAN_API
-        HgiVulkanBuffer(
-            HgiVulkanDevice* device,
-            VkBuffer vkBuffer,
-            VmaAllocation vmaAllocation,
-            HgiBufferDesc const& desc);
+    HgiVulkanBuffer(
+        HgiVulkan* hgi,
+        HgiBufferDesc const& desc);
 
 private:
     void allocateDirect(const VkBufferCreateInfo& bufferCreateInfo, VkMemoryPropertyFlags memoryPropertyFlags, VkDeviceSize size, const void* data);
@@ -136,14 +134,14 @@ private:
     HgiVulkanBuffer& operator=(const HgiVulkanBuffer&) = delete;
     HgiVulkanBuffer(const HgiVulkanBuffer&) = delete;
 
-    HgiVulkanDevice* _device;
+    HgiVulkan* _hgi;
     VkBuffer _vkBuffer;
     VkDeviceMemory _vkDeviceMemory;
     VmaAllocation _vmaAllocation;
     uint64_t _inflightBits;
     std::unique_ptr<HgiVulkanBuffer> _stagingBuffer;
     HgiVulkanMappedBufferUniquePointer _cpuStagingAddress;
-    bool _isUma;
+    bool _mappable;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

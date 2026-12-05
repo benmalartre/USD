@@ -125,6 +125,9 @@ public:
     HDST_API
     VtDictionary GetResourceAllocation() const override;
 
+    HDST_API
+    VtDictionary GetDetailedResourceAllocation() const override;
+
     /// Returns Hgi used to create/destroy GPU resources.
     HDST_API
     Hgi* GetHgi();
@@ -390,6 +393,11 @@ public:
     RegisterBasisCurvesIndexRange(
        HdInstance<HdBufferArrayRangeSharedPtr>::ID id, TfToken const &name);
 
+    HDST_API
+    HdInstance<HdBufferArrayRangeSharedPtr>
+    RegisterImplicitPrimsIndexRange(
+       HdInstance<HdBufferArrayRangeSharedPtr>::ID id, TfToken const &name);
+
     /// Primvar array range instancing
     /// Returns the HdInstance pointing to shared HdBufferArrayRange,
     /// distinguished by given ID.
@@ -608,9 +616,19 @@ private:
 
     Hgi* _hgi;
 
-    typedef tbb::concurrent_vector<_PendingSource> _PendingSourceList;
+    using _PendingSourceList =
+        tbb::concurrent_vector<_PendingSource>;
+    // Contains (vector of sources we need to commit, BAR we need to commit them to).
     _PendingSourceList    _pendingSources;
-    std::atomic_size_t    _numBufferSourcesToResolve;
+
+    using _PendingResolveList =
+        tbb::concurrent_vector<std::pair<HdBufferSourceSharedPtr,bool>>;
+    // Contains (unresolved source, whether said source requires staging).
+    _PendingResolveList _pendingSourcesToResolve;
+
+    // Size of the staging buffer we'll need for _pendingSources. Updated as sources
+    // are resolved.
+    std::atomic_size_t _pendingStagingSize;
     
     struct _PendingComputation{
         _PendingComputation(HdBufferArrayRangeSharedPtr const &range,
@@ -671,6 +689,11 @@ private:
 
     _TopologyIndexRangeInstanceRegMap _meshTopologyIndexRangeRegistry;
     _TopologyIndexRangeInstanceRegMap _basisCurvesTopologyIndexRangeRegistry;
+    
+    // Right now, this map will only have one value since we have only
+    // implemented one repr for implicit spheres, but we expect it to
+    // expand as we add more reprs and implicit surfaces.
+    _TopologyIndexRangeInstanceRegMap _implicitPrimsTopologyIndexRangeRegistry;
 
     // Register shared primvar buffers.
     HdInstanceRegistry<HdBufferArrayRangeSharedPtr>

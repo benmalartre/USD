@@ -37,7 +37,7 @@ USD Home
 
     .. grid-item-card:: 
       :class-card: m-1
-      :class-header: text-secondary font-weight-bold
+      :class-header: text-secondary font-weight-bold usd-index-card-header-color
       :shadow: md
 
       :fa:`power-off` Get Started
@@ -50,27 +50,28 @@ USD Home
 
     .. grid-item-card:: 
       :class-card: m-1
-      :class-header: text-secondary font-weight-bold
+      :class-header: text-secondary font-weight-bold usd-index-card-header-color
       :shadow: md
 
       :fa:`download` Download
       ^^^^^^^^
-      - `Get and Build USD <https://github.com/PixarAnimationStudios/OpenUSD/blob/release/README.md#getting-and-building-the-code>`_
-      - Source: `Release <https://github.com/PixarAnimationStudios/OpenUSD/tree/release>`_ (`Changes <https://github.com/PixarAnimationStudios/OpenUSD/blob/release/CHANGELOG.md#change-log>`__)
+      - `Get and Build USD <https://github.com/PixarAnimationStudios/OpenUSD/blob/v26.11/README.md#getting-and-building-the-code>`_
+      - Source: `Release <https://github.com/PixarAnimationStudios/OpenUSD/tree/v26.11>`_ (`Changes <https://github.com/PixarAnimationStudios/OpenUSD/blob/v26.11/CHANGELOG.md#change-log>`__)
       - Source: `Dev <https://github.com/PixarAnimationStudios/OpenUSD/tree/dev>`_ (`Changes <https://github.com/PixarAnimationStudios/OpenUSD/blob/dev/CHANGELOG.md#change-log>`__)
       - :ref:`Demo Assets <dl_downloads:Assets>`
 
     .. grid-item-card:: 
       :class-card: m-1
-      :class-header: text-secondary font-weight-bold
+      :class-header: text-secondary font-weight-bold usd-index-card-header-color
       :shadow: md
 
       :fa:`book` Learn
       ^^^^^^^^^^^^^
-      - `Learning Content on the USD Working Group Wiki <https://wiki.aswf.io/display/WGUSD/Learning+Content>`_
+      - `USD Resources on the USD Working Group Wiki <https://lf-aswf.atlassian.net/wiki/spaces/WGUSD/pages/11274324/Index>`_
       - :doc:`Terms and Concepts <glossary>`
       - `API Documentation <api/index.html>`_
       - `OpenUSD Forum <https://forum.openusd.org>`_
+      - :doc:`Slack Channels <slack_channels>`
       - :doc:`Specifications <spec>`
       - :doc:`Proposals <wp>`
    

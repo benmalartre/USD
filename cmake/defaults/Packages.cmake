@@ -66,10 +66,11 @@ if(PXR_ENABLE_PYTHON_SUPPORT)
             endif()
         endif()
 
-        # This option indicates that we don't want to explicitly link to the
-        # python libraries. See BUILDING.md for details.
+        # This option indicates that we don't want libraries to explicitly link
+        # to the Python libraries. However, executables must link to the Python
+        # libraries to avoid missing symbol errors. See BUILDING.md for details.
         if(PXR_PY_UNDEFINED_DYNAMIC_LOOKUP AND NOT WIN32)
-            set(PYTHON_LIBRARIES "")
+            set(PYTHON_LIBRARIES "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:${package}::Python>")
         else()
             set(PYTHON_LIBRARIES "${package}::Python")
         endif()
@@ -77,6 +78,27 @@ if(PXR_ENABLE_PYTHON_SUPPORT)
 
     # USD builds only work with Python3
     setup_python_package(Python3)
+
+    # Set the default Python bindings install directory if the user has not
+    # provided an explicit value. The default is "lib/pythonX.Y/site-packages"
+    # relative to the install prefix, matching the directory where the USD
+    # shared libraries are installed. On Windows the convention is simply
+    # "Lib/site-packages" (no version component).
+    if(NOT PXR_PYTHON_INSTALL_DIR)
+        if(WIN32)
+            set(_pxr_default_python_install_dir "Lib/site-packages")
+        else()
+            set(_pxr_default_python_install_dir
+                "lib/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}/site-packages")
+        endif()
+        set(PXR_PYTHON_INSTALL_DIR "${_pxr_default_python_install_dir}"
+            CACHE STRING
+            "Directory for installing Python bindings."
+            FORCE)
+        unset(_pxr_default_python_install_dir)
+    endif()
+
+    message(STATUS "Installing Python bindings to ${PXR_PYTHON_INSTALL_DIR}")
 
     # --Jinja2
     find_package(Jinja2)
@@ -171,16 +193,25 @@ endif()
 if (PXR_BUILD_IMAGING)
     # --OpenImageIO
     if (PXR_BUILD_OPENIMAGEIO_PLUGIN)
-        set(REQUIRES_Imath TRUE)
-        find_package(OpenImageIO REQUIRED)
+        find_package(OpenImageIO 3 REQUIRED CONFIG OPTIONAL_COMPONENTS idiff)
         add_definitions(-DPXR_OIIO_PLUGIN_ENABLED)
-        if (OIIO_idiff_BINARY)
-            set(IMAGE_DIFF_TOOL ${OIIO_idiff_BINARY} CACHE STRING "Uses idiff for image diffing")
+    elseif(PXR_BUILD_TESTS AND NOT IMAGE_DIFF_TOOL)
+        find_package(OpenImageIO 3 CONFIG OPTIONAL_COMPONENTS idiff)
+    endif()
+    if (PXR_BUILD_TESTS)
+        if (IMAGE_DIFF_TOOL)
+            message(STATUS "Resolved IMAGE_DIFF_TOOL to $IMAGE_DIFF_TOOL")
+        elseif (TARGET OpenImageIO::idiff)
+            message(STATUS "Found idiff in OpenImageIO package")
+        else()
+            message(WARN
+                    "Tests were enabled, but OpenImageIO was built "
+                    "without idiff and IMAGE_DIFF_TOOL was unset.")
         endif()
     endif()
     # --OpenColorIO
     if (PXR_BUILD_OPENCOLORIO_PLUGIN)
-        find_package(OpenColorIO REQUIRED)
+        find_package(OpenColorIO REQUIRED CONFIG)
         add_definitions(-DPXR_OCIO_PLUGIN_ENABLED)
     endif()
     # --OpenGL
@@ -217,30 +248,21 @@ if (PXR_BUILD_IMAGING)
         endif()
     endif()
     # --Opensubdiv
-    set(OPENSUBDIV_USE_GPU ${PXR_BUILD_GPU_SUPPORT})
-    find_package(OpenSubdiv 3 CONFIG)
-    if(OpenSubdiv_DIR)
-        # Found in CONFIG mode.
-        # First check the shared, then the static library, just like find_library() in FindOpenSubdiv.cmake.
-        foreach(postfix "" "_static")
-            if(NOT TARGET OpenSubdiv::osdCPU${postfix})
-                continue()
-            endif()
-            set(OPENSUBDIV_LIBRARIES OpenSubdiv::osdCPU${postfix})
-            if(OPENSUBDIV_USE_GPU)
-                list(APPEND OPENSUBDIV_LIBRARIES OpenSubdiv::osdGPU${postfix})
-            endif()
-            break()
-        endforeach()
-    endif()
-    if(OPENSUBDIV_LIBRARIES)
-        list(GET OPENSUBDIV_LIBRARIES 0 OPENSUBDIV_OSDCPU_LIBRARY)
-        set(PXR_FIND_OPENSUBDIV_IN_CONFIG ON)
-    else()
-        # Try again with the find-module.
-        find_package(OpenSubdiv 3 REQUIRED)
-        set(PXR_FIND_OPENSUBDIV_IN_CONFIG OFF)
-    endif()
+    find_package(OpenSubdiv 3.6...<4 REQUIRED CONFIG)
+    # First check the shared, then the static library, just like find_library() in FindOpenSubdiv.cmake.
+    foreach(postfix "" "_static")
+        if(NOT TARGET OpenSubdiv::osdCPU${postfix})
+            continue()
+        endif()
+        set(OPENSUBDIV_LIBRARIES OpenSubdiv::osdCPU${postfix})
+        if(${PXR_BUILD_GPU_SUPPORT})
+            list(APPEND OPENSUBDIV_LIBRARIES OpenSubdiv::osdGPU${postfix})
+        endif()
+        break()
+    endforeach()
+    list(GET OPENSUBDIV_LIBRARIES 0 OPENSUBDIV_OSDCPU_LIBRARY)
+    # TODO: Remove in a future version. Nothing internal depends on it anymore.
+    set(PXR_FIND_OPENSUBDIV_IN_CONFIG ON)
     # --Ptex
     if (PXR_ENABLE_PTEX_SUPPORT)
         find_package(PTex REQUIRED)
@@ -248,7 +270,6 @@ if (PXR_BUILD_IMAGING)
     endif()
     # --OpenVDB
     if (PXR_ENABLE_OPENVDB_SUPPORT)
-        set(REQUIRES_Imath TRUE)
         find_package(OpenVDB REQUIRED)
         add_definitions(-DPXR_OPENVDB_SUPPORT_ENABLED)
     endif()
@@ -259,7 +280,8 @@ if (PXR_BUILD_IMAGING)
     endif()
     # --Embree
     if (PXR_BUILD_EMBREE_PLUGIN)
-        find_package(Embree REQUIRED)
+        find_package(Embree 4 REQUIRED CONFIG)
+        add_library(Embree::embree ALIAS embree)
     endif()
 endif()
 
@@ -303,21 +325,14 @@ if(PXR_ENABLE_OSL_SUPPORT)
     add_definitions(-DPXR_OSL_SUPPORT_ENABLED)
 endif()
 
-if (PXR_BUILD_ANIMX_TESTS)
-    find_package(AnimX REQUIRED)
+if (PXR_BUILD_PMC_PLUGIN)
+    find_package(Pmc REQUIRED)
 endif()
 
-# ----------------------------------------------
-
-# Try and find Imath or fallback to OpenEXR
-# Use ImathConfig.cmake, 
-# Refer: https://github.com/AcademySoftwareFoundation/Imath/blob/main/docs/PortingGuide2-3.md#openexrimath-3x-only
+# Try and find Imath
+# Use ImathConfig.cmake
 if(REQUIRES_Imath)
-    find_package(Imath CONFIG)
-    if (NOT Imath_FOUND)
-        MESSAGE(STATUS "Imath not found. Looking for OpenEXR instead.")
-        find_package(OpenEXR REQUIRED)
-    endif()
+    find_package(Imath CONFIG REQUIRED)
 endif()
 
 set(BUILD_SHARED_LIBS "${build_shared_libs}")

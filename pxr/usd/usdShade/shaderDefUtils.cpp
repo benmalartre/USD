@@ -33,6 +33,7 @@ TF_DEFINE_PRIVATE_TOKENS(
     (primvarProperty)
     (defaultInput)
     (implementationName)
+    (options)
 );
 
 /* static */
@@ -51,13 +52,13 @@ UsdShadeShaderDefUtils::GetDiscoveryResults(
     const UsdPrim shaderDefPrim = shaderDef.GetPrim();
     const TfToken &identifier = shaderDefPrim.GetName();
 
-    // Get the family name, shader name and version information from the 
+    // Get the function name, shader name and version information from the 
     // identifier.
-    TfToken family;
+    TfToken function;
     TfToken name; 
     SdrVersion version; 
     if (!SdrFsHelpersSplitShaderIdentifier(shaderDefPrim.GetName(), 
-                &family, &name, &version)) {
+                &function, &name, &version)) {
         // A warning has already been issued by SplitShaderIdentifier.
         return result;
     }
@@ -108,7 +109,7 @@ UsdShadeShaderDefUtils::GetDiscoveryResults(
                     identifier,
                     version.GetAsDefault(),
                     name,
-                    family, 
+                    function, 
                     discoveryType,
                     sourceType,
                     /* uri */ sourceUri, 
@@ -319,10 +320,10 @@ _CreateSdrShaderProperty(
 
     // look for sdrMetadata options field first (which overrides a schema's
     // allowedTokens list)
-    auto optionsMetadata = shaderMetadata.find(SdrPropertyMetadata->Options);
+    auto optionsMetadata = shaderMetadata.find(_tokens->options);
     if (optionsMetadata != shaderMetadata.end()) {
         options = ShaderMetadataHelpers::OptionVecVal(
-                shaderMetadata.at(SdrPropertyMetadata->Options));
+                shaderMetadata.at(_tokens->options));
     }
 
     if (options.empty()) {
@@ -398,12 +399,19 @@ UsdShadeShaderDefUtils::GetProperties(
     }
 
     for (auto &shaderOutput : shaderDef.GetOutputs(/* onlyAuthored */ false)) {
+        SdrTokenMap metadata = shaderOutput.GetSdrMetadata();
+        auto implementationName = metadata.find(_tokens->implementationName);
+        if (implementationName != metadata.end()) {
+            metadata[SdrPropertyMetadata->ImplementationName] =
+                implementationName->second;
+            metadata.erase(implementationName);
+        }
         result.emplace_back(
             _CreateSdrShaderProperty(
                 /* shaderProperty */ shaderOutput,
                 /* isOutput */ true,
-                /* shaderDefaultValue */ VtValue() ,
-                /* shaderMetadata */ shaderOutput.GetSdrMetadata()));
+                /* shaderDefaultValue */ VtValue(),
+                /* shaderMetadata */ metadata));
     }
 
     return result;

@@ -51,6 +51,17 @@
     #define ARCH_PRAGMA_STRINGOP_OVERFLOW \
         _Pragma("GCC diagnostic ignored \"-Wstringop-overflow=\"")
 
+    #define ARCH_PRAGMA_ARRAY_BOUNDS \
+        _Pragma("GCC diagnostic ignored \"-Warray-bounds\"")
+
+    #define ARCH_PRAGMA_DEPRECATED \
+        _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"")
+
+    #if ARCH_COMPILER_GCC_MAJOR >= 13
+        #define ARCH_PRAGMA_SELF_MOVE \
+            _Pragma("GCC diagnostic ignored \"-Wself-move\"")
+    #endif
+
 #elif defined(ARCH_COMPILER_CLANG)
 
     #define ARCH_PRAGMA_PUSH \
@@ -93,6 +104,9 @@
 
     #define ARCH_PRAGMA_SELF_ASSIGN_OVERLOADED \
         _Pragma("clang diagnostic ignored \"-Wself-assign-overloaded\"")
+
+    #define ARCH_PRAGMA_DEPRECATED \
+        _Pragma("clang diagnostic ignored \"-Wdeprecated-declarations\"")
 
 #elif defined(ARCH_COMPILER_MSVC)
 
@@ -140,7 +154,7 @@
     #define ARCH_PRAGMA_DESTRUCTOR_IMPLICIT_DEFINE \
         __pragma(warning(disable:4624))
 
-    #define ARCH_PRAGMA_DEPRECATED_POSIX_NAME \
+    #define ARCH_PRAGMA_DEPRECATED \
         __pragma(warning(disable:4996)) 
 
     #define ARCH_PRAGMA_FORCING_TO_BOOL \
@@ -197,6 +211,10 @@
     #define ARCH_PRAGMA_STRINGOP_OVERFLOW
 #endif
 
+#if !defined ARCH_PRAGMA_ARRAY_BOUNDS
+    #define ARCH_PRAGMA_ARRAY_BOUNDS
+#endif
+
 #if !defined ARCH_PRAGMA_UNUSED_PRIVATE_FIELD
     #define ARCH_PRAGMA_UNUSED_PRIVATE_FIELD
 #endif
@@ -233,8 +251,8 @@
     #define ARCH_PRAGMA_DESTRUCTOR_IMPLICIT_DEFINE
 #endif
 
-#if !defined ARCH_PRAGMA_DEPRECATED_POSIX_NAME
-    #define ARCH_PRAGMA_DEPRECATED_POSIX_NAME
+#if !defined ARCH_PRAGMA_DEPRECATED
+    #define ARCH_PRAGMA_DEPRECATED
 #endif
 
 #if !defined ARCH_PRAGMA_FORCING_TO_BOOL

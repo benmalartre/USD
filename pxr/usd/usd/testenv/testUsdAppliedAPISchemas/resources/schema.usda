@@ -75,6 +75,7 @@ class "TestSingleApplyAPI"
             }
         }
     )
+    uniform bool single:no_fallback
     rel single:relationship (
         doc = """Relationship"""
     )
@@ -124,6 +125,30 @@ class "TestComposeMetadataAPI"
     )
 }
 
+class "TestAPISchemaForCanOnlyApplyToAPI"
+(
+    inherits = </APISchemaBase>
+    customData = {
+        string className = "APISchemaForCanOnlyApplyToAPI"
+    }
+)
+{
+    string someProp = "foo"
+}
+
+class "TestMultiAPISchemaForCanOnlyApplyToAPI"
+(
+    inherits = </APISchemaBase>
+    customData = {
+        string className = "MultiAPISchemaForCanOnlyApplyToAPI"
+        token apiSchemaType = "multipleApply"
+        token propertyNamespacePrefix  = "multi"
+    }
+)
+{
+    string someMultiProp = "foo"
+}
+
 class "TestSingleCanApplyAPI"
 (
     inherits = </APISchemaBase>
@@ -132,6 +157,8 @@ class "TestSingleCanApplyAPI"
         token[] apiSchemaCanOnlyApplyTo = [
             "TestTypedSchemaForAutoApply", 
             "TestTypedSchemaForAutoApplyConcreteBase", 
+            "TestAPISchemaForCanOnlyApplyToAPI",
+            "TestMultiAPISchemaForCanOnlyApplyToAPI"
         ] 
     }
     doc = """Test single apply API schema with canOnlyApplyTo restrictions"""
@@ -160,13 +187,15 @@ class "TestMultiCanApplyAPI"
         token[] apiSchemaAllowedInstanceNames = ["foo", "bar", "baz"]
         token[] apiSchemaCanOnlyApplyTo = [
             "TestTypedSchemaForAutoApply", 
-            "TestTypedSchemaForAutoApplyAbstractBase"
+            "TestTypedSchemaForAutoApplyAbstractBase",
+            "TestMultiAPISchemaForCanOnlyApplyToAPI:specificInstanceName"
         ] 
         dictionary apiSchemaInstances = {
             dictionary foo = {
                 token[] apiSchemaCanOnlyApplyTo = [
                     "TestTypedSchemaForAutoApply", 
-                    "TestTypedSchemaForAutoApplyConcreteBase"
+                    "TestTypedSchemaForAutoApplyConcreteBase",
+                    "TestMultiAPISchemaForCanOnlyApplyToAPI:foo"
                 ] 
             }
             dictionary bar = {
@@ -294,6 +323,18 @@ class "TestTypedSchemaForAutoApplyAbstractBase" (
     rel testRel (
         displayGroup = "Display Group"
         doc = "Testing documentation metadata"
+    )
+}
+
+class "TestAbstractTypedWithAPIApplied" (
+    inherits = </Typed>
+    prepend apiSchemas = ["TestSingleApplyAPI"]
+    doc = "Testing abstract typed schema"
+    hidden = true
+)
+{
+    int abstractAttr = 1 (
+        doc = "Testing abstract typed schema attribute"
     )
 }
 

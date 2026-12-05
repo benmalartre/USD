@@ -49,6 +49,10 @@ _ComputeExpandedValue(
     const size_t numRepeat,
     const TfToken &name)
 {
+    if (input.empty()) {
+        return input;
+    }
+
     // Build cumulative sum arrays to help index into the authored and expanded
     // values per curve.
     const size_t numCurves = perCurveCounts.size();
@@ -99,7 +103,7 @@ _ComputeExpandedValue(
             outIt = std::copy(input.cbegin() + inputStartIdx,
                               input.cbegin() + inputEndIdx,
                               outIt);
-            
+
             // Repeat the last value as necessary.
             outIt = std::fill_n(outIt, numRepeat, input[inputEndIdx - 1]);
         }
@@ -148,19 +152,68 @@ public:
     }
 };
 
+struct _ComputeExpandedValueVisitor
+{
+    const VtIntArray _perCurveCounts;
+    const size_t _numExtraEnds;
+    const TfToken _primvarName;
 
-// Typed sampled data source override that expands the contents of the array
+    template <typename T>
+    VtValue operator()(const VtArray<T>& array)
+    {
+        return VtValue(_ComputeExpandedValue<T>(
+            array, _perCurveCounts, _numExtraEnds, _primvarName
+        ));
+    }
+
+    VtValue operator()(const VtValue& value)
+    {
+        return value;
+    }
+};
+
+VtValue _ComputeExpandedValue(
+    const VtValue& value, 
+    const VtIntArray& _perCurveCounts, 
+    const size_t _numExtraEnds,
+    const TfToken& _primvarName)
+{
+    return VtVisitValue(
+        value,
+        _ComputeExpandedValueVisitor { 
+            _perCurveCounts, _numExtraEnds, _primvarName
+        }
+    );
+}
+
+// Sampled data source override that expands the contents of the array
 // produced by the input data source.
-template <typename T>
-class _ExpandedDataSource final : public HdTypedSampledDataSource<VtArray<T>>
+class _UntypedExpandedDataSource final : public HdSampledDataSource
 {
 public:
     using Time = HdSampledDataSource::Time;
 
-    HD_DECLARE_DATASOURCE_ABSTRACT(_ExpandedDataSource<T>);
+    HD_DECLARE_DATASOURCE(_UntypedExpandedDataSource);
 
-    /// input: the original data source
-    _ExpandedDataSource(
+    VtValue GetValue(Time shutterOffset) override
+    {
+        return _ComputeExpandedValue(
+            _input->GetValue(shutterOffset), 
+            _perCurveCounts, _numExtraEnds, _primvarName
+        );
+    }
+
+    bool GetContributingSampleTimesForInterval(
+        Time startTime,
+        Time endTime,
+        std::vector<Time>* outSampleTimes) override
+    {
+        return _input->GetContributingSampleTimesForInterval(
+            startTime, endTime, outSampleTimes);
+    }
+
+private:
+    _UntypedExpandedDataSource(
         const HdSampledDataSourceHandle& input,
         const TfToken &primvarName,
         const VtIntArray& perCurveCounts,
@@ -172,9 +225,28 @@ public:
     {
     }
 
+    HdSampledDataSourceHandle _input;
+    const TfToken _primvarName;
+    const VtIntArray _perCurveCounts;
+    size_t _numExtraEnds;
+};
+
+// Typed sampled data source override that expands the contents of the array
+// produced by the input data source.
+template <typename T>
+class _TypedExpandedDataSource final : public HdTypedSampledDataSource<VtArray<T>>
+{
+public:
+    using Time = HdSampledDataSource::Time;
+
+    HD_DECLARE_DATASOURCE(_TypedExpandedDataSource<T>);
+
     VtValue GetValue(Time shutterOffset) override
     {
-        return VtValue(GetTypedValue(shutterOffset));
+        return _ComputeExpandedValue(
+            _input->GetValue(shutterOffset),
+            _perCurveCounts, _numExtraEnds, _primvarName
+        );
     }
 
     bool GetContributingSampleTimesForInterval(
@@ -188,64 +260,59 @@ public:
 
     VtArray<T> GetTypedValue(Time shutterOffset) override
     {
-        const VtValue& v = _input->GetValue(shutterOffset);
-        if (v.IsHolding<VtArray<T>>()) {
-            const VtArray<T> array = v.UncheckedGet<VtArray<T>>();
-            if (array.empty()) {
-                return array;
-            }
+        VtValue v = _input->GetValue(shutterOffset);
 
+        if (v.IsHolding<VtArray<T>>()) {
             return _ComputeExpandedValue<T>(
-                array, _perCurveCounts, _numExtraEnds, _primvarName);
+                v.UncheckedGet<VtArray<T>>(), 
+                _perCurveCounts, 
+                _numExtraEnds,
+                _primvarName
+            );
         }
+
         return VtArray<T>();
     }
 
-    static typename _ExpandedDataSource<T>::Handle
-    New(const HdSampledDataSourceHandle& input,
-        const TfToken& primvarName,
+private:
+    _TypedExpandedDataSource(
+        const HdSampledDataSourceHandle& input,
+        const TfToken &primvarName,
         const VtIntArray& perCurveCounts,
         const size_t numExtraEnds)
+        : _input(input)
+        , _primvarName(primvarName)
+        , _perCurveCounts(perCurveCounts)
+        , _numExtraEnds(numExtraEnds)
     {
-        return _ExpandedDataSource<T>::Handle(new _ExpandedDataSource<T>(
-            input, primvarName, perCurveCounts, numExtraEnds));
     }
 
-private:
     HdSampledDataSourceHandle _input;
     const TfToken _primvarName;
     const VtIntArray _perCurveCounts;
     size_t _numExtraEnds;
 };
 
-
-// Visitor that returns a contents-expanding data source wrapping the given
-// input data source if it produced a VtArray, or returns the input data source
-// otherwise.  The latter case is considered an error, as the caller will have
-// already handled data sources expected to hold non-array values (e.g.
-// 'constant' primvars or empty index buffers).
-struct _Visitor
+template <
+    typename T,
+    template <typename...> class DataSource,
+    class UntypedDataSource>
+struct _ExpandedDataSourceVisitor 
 {
-    HdSampledDataSourceHandle _input;
-    const TfToken _primvarName;
-    const VtIntArray& _perCurveCounts;
-    size_t _numExtraEnds;
-
-    template <typename T>
-    HdDataSourceBaseHandle operator()(const VtArray<T>& array)
+    template <class ...Args>
+    static HdDataSourceBaseHandle Visit(Args&&... args) 
     {
-        return _ExpandedDataSource<T>::New(
-            _input, _primvarName, _perCurveCounts, _numExtraEnds);
-    }
-
-    HdDataSourceBaseHandle operator()(const VtValue& value)
-    {
-        TF_WARN(
-            "Unsupported type for expansion %s", value.GetTypeName().c_str());
-        return _input;
+        if constexpr (std::is_same_v<T, VtValue>) {
+            return UntypedDataSource::New(std::forward<Args>(args)...);
+        } 
+        else if constexpr (VtIsArray<T>::value) {
+            return DataSource<typename T::ElementType>::New(std::forward<Args>(args)...);
+        } 
+        else {
+            return UntypedDataSource::New(std::forward<Args>(args)...);
+        }
     }
 };
-
 
 // Primvar schema data source override that expands primvar values or indexed
 // primvar indices for vertex- and varying-interpolation primvars.  If the
@@ -302,7 +369,7 @@ public:
         if (name == HdPrimvarSchemaTokens->primvarValue ||
             name == HdPrimvarSchemaTokens->indices) {
             HdPrimvarSchema pvs(_input);
-            const TfToken interp = 
+            const TfToken interp =
                 _SafeGetTypedValue<TfToken>(pvs.GetInterpolation());
 
             // Expansion will only be necessary for some vertex and some varying
@@ -368,10 +435,12 @@ public:
                 // for the two.
                 if (const HdSampledDataSourceHandle sds =
                     HdSampledDataSource::Cast(result)) {
-                    return VtVisitValue(
-                        sds->GetValue(0.0f),
-                        _Visitor { sds, _primvarName, _curveVertexCounts,
-                                   expansionSize });
+                    return HdVisitSampledDataSourceType<
+                        _ExpandedDataSourceVisitor,
+                        _TypedExpandedDataSource, 
+                        _UntypedExpandedDataSource>(
+                            sds, sds, _primvarName, _curveVertexCounts, expansionSize
+                    );
                 }
             }
         }
@@ -496,7 +565,7 @@ public:
         if (name == HdBasisCurvesTopologySchemaTokens->curveIndices) {
             VtIntArray curveIndices = _SafeGetTypedValue<VtIntArray>(
                 ts.GetCurveIndices());
-            
+
             if (!curveIndices.empty()) {
                 // Curve indices can be expanded just like we'd expand a
                 // vertex primvar by replicating the first and last values as
@@ -591,7 +660,7 @@ private:
 //         primvarSchema[]
 //             primvarValue
 //             indexedPrimvarValue
-//     
+//
 class _PrimDataSource : public HdContainerDataSource
 {
 public:
@@ -648,7 +717,7 @@ public:
             // 1 for catmullRom|centripetalCatmullRom.
             const size_t numExtraEnds =
                 (basis == HdTokens->bspline)? 2 : 1;
-            
+
             // Need to cache the per-curve vertex counts since the
             // expansion is per-curve.
             const VtIntArray curveVertexCounts =
@@ -670,7 +739,7 @@ public:
                 // additional curve segments.
                 VtIntArray curveIndices =
                     _SafeGetTypedValue<VtIntArray>(ts.GetCurveIndices());
-            
+
                 if (HdContainerDataSourceHandle pc =
                         HdContainerDataSource::Cast(result)) {
                     return _PrimvarsDataSource::New(
@@ -690,13 +759,13 @@ class _SubsetIndicesDataSource : public HdIntArrayDataSource
 {
 public:
     HD_DECLARE_DATASOURCE(_SubsetIndicesDataSource);
-    
+
     VtValue
     GetValue(Time shutterOffset) override
     {
         return VtValue(GetTypedValue(shutterOffset));
     }
-    
+
     VtIntArray
     GetTypedValue(Time shutterOffset) override
     {
@@ -707,13 +776,13 @@ public:
         }
         return _dataSource->GetTypedValue(shutterOffset);
     }
-    
+
     bool
     GetContributingSampleTimesForInterval(
         Time startTime, Time endTime,
         std::vector<HdSampledDataSource::Time> *outSampleTimes) override
     {
-        std::vector<HdSampledDataSourceHandle> sources { 
+        std::vector<HdSampledDataSourceHandle> sources {
             _dataSource, _typeSource };
         const auto& topoSchema = HdBasisCurvesTopologySchema::GetFromParent(
             _parentSource);
@@ -739,7 +808,7 @@ private:
         TF_VERIFY(typeSource);
         TF_VERIFY(parentSource);
     }
-    
+
     HdIntArrayDataSourceHandle _dataSource;
     HdTokenDataSourceHandle _typeSource;
     HdContainerDataSourceHandle _parentSource;
@@ -779,14 +848,14 @@ HdsiPinnedCurveExpandingSceneIndex::GetPrim(const SdfPath &primPath) const
     if (prim.primType == HdPrimTypeTokens->basisCurves) {
         prim.dataSource = _PrimDataSource::New(prim.dataSource);
     }
-    
+
     // Override the prim data source for geom subsets if parent is basis curves
     if (prim.primType == HdPrimTypeTokens->geomSubset) {
         const HdSceneIndexPrim parentPrim = _GetInputSceneIndex()->GetPrim(
             primPath.GetParentPath());
         if (parentPrim.primType == HdPrimTypeTokens->basisCurves &&
             parentPrim.dataSource) {
-                
+
             // overlay indices
             // XXX: When basis curves support visible subsets,
             //      add support for subset primvars.

@@ -13,7 +13,6 @@ if sys.version_info.major == 2:
              "of Python 3 instead.")
 
 import argparse
-import codecs
 import contextlib
 import ctypes
 import datetime
@@ -75,21 +74,36 @@ def MacOS():
 if MacOS():
     import apple_utils
 
+# WASM specific defines and helpers
+TARGET_WASM='wasm'
+TARGET_WASM64='wasm64'
+
+# determines flags based on 32 / 64 bit wasm build target
+def GetWasmCompilerFlags(buildTarget):
+    compileFlags = '-pthread --use-port=zlib'
+    linkerFlags = '-pthread'
+
+    if buildTarget == TARGET_WASM64:
+        compileFlags += ' -sMEMORY64=1'
+        linkerFlags += ' -sMEMORY64=1'
+    
+    return (compileFlags, linkerFlags)
+
 def GetBuildTargetDefault():
     if MacOS():
         return apple_utils.GetBuildTargetDefault()
     else:
         return ''
 
-TARGET_WASM='wasm'
-
 def GetBuildTargets():
     if MacOS():
-        return apple_utils.GetBuildTargets() + [TARGET_WASM]
+        appleTargets = [str.casefold(x) for x in apple_utils.GetBuildTargets()]
+        appleTargets.extend([TARGET_WASM, TARGET_WASM64])
+        return appleTargets
     elif Linux():
-        return [TARGET_WASM]
+        return [TARGET_WASM, TARGET_WASM64]
     elif Windows():
-        return [TARGET_WASM]        
+        return [TARGET_WASM, TARGET_WASM64]
     else:
         return []
 
@@ -161,6 +175,9 @@ def IsVisualStudioVersionOrGreater(desiredVersion):
 # Helpers to determine the version of "Visual Studio" (also support the Build Tools) based
 # on the version of the MSVC compiler.
 # See MSVC++ versions table on https://en.wikipedia.org/wiki/Microsoft_Visual_C%2B%2B
+def IsVisualStudio2026OrGreater():
+    VISUAL_STUDIO_2026_VERSION = (14, 50)
+    return IsVisualStudioVersionOrGreater(VISUAL_STUDIO_2026_VERSION)
 def IsVisualStudio2022OrGreater():
     VISUAL_STUDIO_2022_VERSION = (14, 30)
     return IsVisualStudioVersionOrGreater(VISUAL_STUDIO_2022_VERSION)
@@ -271,7 +288,7 @@ def Run(cmd, logCommandOutput = True, env = None):
     """Run the specified command in a subprocess."""
     PrintInfo('Running "{cmd}"'.format(cmd=cmd))
 
-    with codecs.open("log.txt", "a", "utf-8") as logfile:
+    with open("log.txt", "a", encoding="utf-8") as logfile:
         logfile.write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
         logfile.write("\n")
         logfile.write(cmd)
@@ -293,14 +310,23 @@ def Run(cmd, logCommandOutput = True, env = None):
             p = subprocess.Popen(shlex.split(cmd), env=env)
             p.wait()
 
+        logfile.write("\n")
+        logfile.write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+        logfile.write("\n")
+        logfile.write("{cmd} exited with returncode {returncode}"
+                      .format(cmd=cmd, returncode=p.returncode))
+        logfile.write("\n\n")
+            
     if p.returncode != 0:
         # If verbosity >= 3, we'll have already been printing out command output
         # so no reason to print the log file again.
         if verbosity < 3:
             with open("log.txt", "r") as logfile:
                 Print(logfile.read())
-        raise RuntimeError("Failed to run '{cmd}' in {path}.\nSee {log} for more details."
-                           .format(cmd=cmd, path=os.getcwd(), log=os.path.abspath("log.txt")))
+        raise RuntimeError(
+            f"Failed to run '{cmd}' in {os.getcwd()} "
+            f"(exited with returncode {p.returncode}).\n\n"
+            f"See {os.path.abspath('log.txt')} for more details.")
 
 @contextlib.contextmanager
 def CurrentWorkingDirectory(dir):
@@ -372,8 +398,21 @@ def AppendCXX11ABIArg(buildFlag, context, buildArgs):
     buildArgs.append('{flag}="{flags}"'.format(
         flag=buildFlag, flags=" ".join(cxxFlags)))
 
+def GetCMakeCacheValue(buildDir, variable):
+    """Return the value of a CMake cache variable by querying the build
+    directory with 'cmake -N -LA <buildDir>', or None on failure."""
+    output = GetCommandOutput(
+        "cmake -N -LA {}".format(shlex.quote(buildDir)))
+    if output is None:
+        return None
+    for line in output.splitlines():
+        m = re.match(r"{}(?::[A-Z]+)?=(.*)".format(re.escape(variable)), line)
+        if m:
+            return m.group(1).strip()
+    return None
+
 def RunCMake(context, force, extraArgs = None, installDir = None):
-    """Invoke CMake to configure, build, and install a library whose 
+    """Invoke CMake to configure, build, and install a library whose
     source code is located in the current working directory."""
     # Create a directory for out-of-source builds in the build directory
     # using the name of the current working directory.
@@ -401,7 +440,9 @@ def RunCMake(context, force, extraArgs = None, installDir = None):
     # building a 64-bit project. (Surely there is a better way to do this?)
     # TODO: figure out exactly what "vcvarsall.bat x64" sets to force x64
     if generator is None and Windows():
-        if IsVisualStudio2022OrGreater():
+        if IsVisualStudio2026OrGreater():
+            generator = "Visual Studio 18 2026"
+        elif IsVisualStudio2022OrGreater():
             generator = "Visual Studio 17 2022"
         elif IsVisualStudio2019OrGreater():
             generator = "Visual Studio 16 2019"
@@ -537,9 +578,10 @@ def PatchFile(filename, patches, multiLineMatches=False):
 def DownloadFileWithCurl(url, outputFilename):
     # Don't log command output so that curl's progress
     # meter doesn't get written to the log file.
+    # Only use curl's progress-bar meter (-#) on an interactive terminal.
     Run("curl {progress} -L -o {filename} {url}".format(
-        progress="-#" if verbosity >= 2 else "-s",
-        filename=outputFilename, url=url), 
+        progress="-#" if verbosity >= 2 and sys.stdout.isatty() else "-s",
+        filename=outputFilename, url=url),
         logCommandOutput=False)
 
 def DownloadFileWithPowershell(url, outputFilename):
@@ -737,25 +779,14 @@ def AnyPythonDependencies(deps):
 ############################################################
 # zlib
 
-ZLIB_URL = "https://github.com/madler/zlib/archive/v1.2.13.zip"
+ZLIB_URL = "https://github.com/madler/zlib/archive/v1.3.2.zip"
 
 def InstallZlib(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(ZLIB_URL, context, force)):
-        # The following test files aren't portable to embedded platforms.
-        # They're not required for use on any platforms, so we elide them
-        # for efficiency
-        PatchFile("CMakeLists.txt",
-                [("add_executable(example test/example.c)",
-                    ""),
-                ("add_executable(minigzip test/minigzip.c)",
-                    ""),
-                ("target_link_libraries(example zlib)",
-                    ""),
-                ("target_link_libraries(minigzip zlib)",
-                    ""),
-                ("add_test(example example)",
-                    "")])
-        RunCMake(context, force, buildArgs)
+        extraArgs = [
+            "-DZLIB_BUILD_TESTING=OFF",
+        ]
+        RunCMake(context, force, extraArgs + buildArgs)
 
 ZLIB = Dependency("zlib", InstallZlib, "include/zlib.h")
         
@@ -793,6 +824,9 @@ def InstallBoost_Helper(context, force, buildArgs):
     #   simplicity.
     # - Building on MacOS requires v1.82.0 or later for C++17 support starting
     #   with Xcode 15.
+    if IsVisualStudio2026OrGreater():
+        BOOST_VERSION = (1, 90, 0)
+        BOOST_SHA256 = "bdc79f179d1a4a60c10fe764172946d0eeafad65e576a8703c4d89d49949973c"
     if IsVisualStudio2022OrGreater():
         BOOST_VERSION = (1, 88, 0)
         BOOST_SHA256 = "8ee21476f1aca1978339f0f4a218b9b8a6746eec83070f32630f97b09c7e91b7"
@@ -905,14 +939,6 @@ def InstallBoost_Helper(context, force, buildArgs):
             '--with-regex'
         ]
 
-        if context.buildOIIO:
-            b2_settings.append("--with-date_time")
-
-        if context.buildOIIO or context.enableOpenVDB:
-            b2_settings.append("--with-chrono")
-            b2_settings.append("--with-system")
-            b2_settings.append("--with-thread")
-
         if context.enableOpenVDB:
             b2_settings.append("--with-iostreams")
 
@@ -929,21 +955,22 @@ def InstallBoost_Helper(context, force, buildArgs):
             # OpenVDB uses blosc compression).
             b2_settings.append("-sNO_BZIP2=1")
 
-        if context.buildOIIO:
-            b2_settings.append("--with-filesystem")
-
         if force:
             b2_settings.append("-a")
 
         if Windows():
             # toolset parameter for Visual Studio documented here:
             # https://github.com/boostorg/build/blob/develop/src/tools/msvc.jam
-            if context.cmakeToolset == "v143":
+            if context.cmakeToolset == "v145":
+                b2_settings.append("toolset=msvc-14.5")
+            elif context.cmakeToolset == "v143":
                 b2_settings.append("toolset=msvc-14.3")
             elif context.cmakeToolset == "v142":
                 b2_settings.append("toolset=msvc-14.2")
             elif context.cmakeToolset == "v141":
                 b2_settings.append("toolset=msvc-14.1")
+            elif IsVisualStudio2026OrGreater():
+                b2_settings.append("toolset=msvc-14.5")
             elif IsVisualStudio2022OrGreater():
                 b2_settings.append("toolset=msvc-14.3")
             elif IsVisualStudio2019OrGreater():
@@ -1008,7 +1035,16 @@ def InstallOneTBB(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(ONETBB_URL, context, force)):
         cmakeOptions = ['-DTBB_TEST=OFF', '-DTBB_STRICT=OFF']
         if context.targetWasm:
-            cmakeOptions += ['-DBUILD_SHARED_LIBS=OFF', '-DCMAKE_CXX_FLAGS="-pthread"']
+            compileFlags, _ = GetWasmCompilerFlags(context.buildTarget)
+
+            # Note: Emscripten toolchain file will check presence of
+            # '-sMEMORY64=1' in 'CMAKE_C_FLAGS' to determine if a
+            # 64 bit build is to be performed
+            cmakeOptions += [
+                '-DBUILD_SHARED_LIBS=OFF',
+                '-DCMAKE_CXX_FLAGS="{}"'.format(compileFlags),
+                '-DCMAKE_C_FLAGS="{}"'.format(compileFlags)
+            ]
 
         cmakeOptions += buildArgs
         RunCMake(context, force, cmakeOptions)
@@ -1062,30 +1098,46 @@ def InstallTBB_MacOS(context, force, buildArgs):
                   "ifeq ($(arch),$(filter $(arch),armv7 armv7s {0}))"
                         .format(apple_utils.GetTargetArmArch()))])
 
-        if context.buildTarget == apple_utils.TARGET_VISIONOS:
-            # Create visionOS config from iOS config
+        if (MacOSTargetEmbedded(context) and 
+            context.buildTarget != apple_utils.TARGET_IOS):
+            target_patches, clang_patches = apple_utils.GetTBBPatches(context)
+            # Create config from iOS config
             shutil.copy(
                 src="build/ios.macos.inc",
-                dst="build/visionos.macos.inc")
+                dst=f"build/{context.buildTarget.lower()}.macos.inc")
 
-            PatchFile("build/visionos.macos.inc",
-                      [("ios","visionos"),
-                       ("iOS", "visionOS"),
-                       ("iPhone", "XR"),
-                       ("IPHONEOS","XROS"),
-                       ("?= 8.0", "?= 1.0")])
+            PatchFile(
+                f"build/{context.buildTarget.lower()}.macos.inc",
+                target_patches)
 
             # iOS clang just reuses the macOS one,
             # so it's easier to copy it directly.
             shutil.copy(src="build/macos.clang.inc",
-                        dst="build/visionos.clang.inc")
+                        dst=f"build/{context.buildTarget.lower()}.clang.inc")
 
-            PatchFile("build/visionos.clang.inc",
-                      [("ios","visionos"),
-                       ("-miphoneos-version-min=", "-target arm64-apple-xros"),
-                       ("iOS", "visionOS"),
-                       ("iPhone", "XR"),
-                       ("IPHONEOS","XROS")])
+            PatchFile(
+                f"build/{context.buildTarget.lower()}.clang.inc",
+                clang_patches)
+
+        primaryArch, secondaryArch = apple_utils.GetTargetArchPair(context)
+        target_patches, clang_patches = apple_utils.GetTBBPatches(context)
+
+        if target_patches:
+            # Create config from iOS config
+            shutil.copy(src="build/ios.macos.inc",
+                        dst=f"build/{context.buildTarget.lower()}.macos.inc")
+
+            PatchFile(f"build/{context.buildTarget.lower()}.macos.inc", 
+                      target_patches)
+
+        if clang_patches:
+            # iOS clang just reuses the macOS one,
+            # so it's easier to copy it directly.
+            shutil.copy(src="build/macos.clang.inc",
+                        dst=f"build/{context.buildTarget.lower()}.clang.inc")
+
+            PatchFile(f"build/{context.buildTarget.lower()}.clang.inc", 
+                        clang_patches)
 
         (primaryArch, secondaryArch) = apple_utils.GetTargetArchPair(context)
 
@@ -1103,7 +1155,15 @@ def InstallTBB_MacOS(context, force, buildArgs):
             env = os.environ.copy()
             if MacOSTargetEmbedded(context):
                 env["SDKROOT"] = apple_utils.GetSDKRoot(context)
-                buildArgs.append(f' compiler=clang arch=arm64 extra_inc=big_iron.inc target={context.buildTarget.lower()}')
+                buildArgs.extend([
+                    'compiler=clang',
+                    'arch=arm64',
+                    'extra_inc=big_iron.inc',
+                    f'target={context.buildTarget.lower()}',
+                ])
+            elif context.buildAppleFramework:
+                # Force build of static libs as well
+                buildArgs.append('extra_inc=big_iron.inc')
             makeTBBCmd = 'make -j{procs} arch={arch} {buildArgs}'.format(
                 arch=arch, procs=context.numJobs,
                 buildArgs=" ".join(buildArgs))
@@ -1190,48 +1250,79 @@ TBB = Dependency("TBB", InstallTBB, "include/tbb/tbb.h")
 ############################################################
 # JPEG
 
-JPEG_URL = "https://github.com/libjpeg-turbo/libjpeg-turbo/archive/2.0.1.zip"
+JPEG_URL = "https://github.com/libjpeg-turbo/libjpeg-turbo/archive/3.1.4.1.zip"
 
 def InstallJPEG(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(JPEG_URL, context, force)):
-        extraJPEGArgs = buildArgs
-        if not which("nasm"):
-            extraJPEGArgs.append("-DWITH_SIMD=FALSE")
+        extraJPEGArgs = [
+            "-DWITH_TOOLS=FALSE"
+        ]
 
-        RunCMake(context, force, extraJPEGArgs)
-        return os.getcwd()
+        if MacOS() and context.targetUniversal:
+            # The libjpeg-turbo build errors out if CMAKE_OSX_ARCHITECTURES is
+            # set to a list of values, which is how we do universal builds.
+            # Per https://github.com/libjpeg-turbo/libjpeg-turbo/issues/512,
+            # this is because the library uses assembly for its SIMD support,
+            # which requires different builds for different architectures.
+            #
+            # However, the library _does_ provide a way to disable that SIMD
+            # support. So we (hackily) patch CMakeLists.txt to disable the
+            # CMAKE_OSX_ARCHITECTURES check, then turn off SIMD support to
+            # avoid the problem mentioned above.
+            #
+            # If we really wanted the SIMD support, we could run the two
+            # individual builds and then create a universal binary manually.
+            # This doesn't seem to be worth the effort since we're only
+            # building this library beacuse OpenImageIO requires it;
+            # OpenUSD doesn't actually use OpenImageIO to read jpeg images.
+            PatchFile("CMakeLists.txt",
+                      [('set(COUNT 1)', 
+                        'if(FALSE)\n' +
+                        'set(COUNT 1)'),
+                       
+                       ('  math(EXPR COUNT "${COUNT}+1")\n' +
+                        'endforeach()',
+                        '  math(EXPR COUNT "${COUNT}+1")\n' +
+                        'endforeach()\n' +
+                        'endif()')],
+                      multiLineMatches=True)
+
+            extraJPEGArgs.append("-DWITH_SIMD=FALSE")
+        elif not which("nasm"):
+            extraJPEGArgs.append("-DWITH_SIMD=FALSE")
+        
+        # For compatibility with CMake 4+
+        extraJPEGArgs.append("-DCMAKE_POLICY_VERSION_MINIMUM=3.5")
+
+        RunCMake(context, force, extraJPEGArgs + buildArgs)
 
 JPEG = Dependency("JPEG", InstallJPEG, "include/jpeglib.h")
         
 ############################################################
 # TIFF
 
-TIFF_URL = "https://gitlab.com/libtiff/libtiff/-/archive/v4.0.7/libtiff-v4.0.7.zip"
+TIFF_URL = "https://gitlab.com/libtiff/libtiff/-/archive/v4.7.1/libtiff-v4.7.1.zip"
 
 def InstallTIFF(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(TIFF_URL, context, force)):
-        # libTIFF has a build issue on Windows where tools/tiffgt.c
-        # unconditionally includes unistd.h, which does not exist.
-        # To avoid this, we patch the CMakeLists.txt to skip building
-        # the tools entirely. We do this on Linux and MacOS as well
-        # to avoid requiring some GL and X dependencies.
-        #
-        # We also need to skip building tests, since they rely on 
-        # the tools we've just elided.
-        PatchFile("CMakeLists.txt", 
-                   [("add_subdirectory(tools)", "# add_subdirectory(tools)"),
-                    ("add_subdirectory(test)", "# add_subdirectory(test)")])
+        extraArgs = [
+            "-Dtiff-tools=OFF",
+            "-Dtiff-tests=OFF",
+            "-Dtiff-contrib=OFF",
+            "-Dtiff-docs=OFF"
+        ]
 
         # The libTIFF CMakeScript says the ld-version-script 
         # functionality is only for compilers using GNU ld on 
         # ELF systems or systems which provide an emulation; therefore
         # skipping it completely on mac and windows.
         if MacOS() or Windows():
-            extraArgs = ["-Dld-version-script=OFF"]
-        else:
-            extraArgs = []
-        extraArgs += buildArgs
-        RunCMake(context, force, extraArgs)
+            extraArgs.append("-Dld-version-script=OFF")
+
+        # For compatibility with CMake 4+
+        extraArgs.append("-DCMAKE_POLICY_VERSION_MINIMUM=3.5")
+
+        RunCMake(context, force, extraArgs + buildArgs)
 
 TIFF = Dependency("TIFF", InstallTIFF, "include/tiff.h")
 
@@ -1260,13 +1351,14 @@ PNG = Dependency("PNG", InstallPNG, "include/png.h")
 ############################################################
 # IlmBase/OpenEXR
 
-OPENEXR_URL = "https://github.com/AcademySoftwareFoundation/openexr/archive/refs/tags/v3.1.13.zip"
+OPENEXR_URL = "https://github.com/AcademySoftwareFoundation/openexr/archive/refs/tags/v3.3.6.zip"
 
 def InstallOpenEXR(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(OPENEXR_URL, context, force)):
         RunCMake(context, force, 
                  ['-DOPENEXR_INSTALL_TOOLS=OFF',
-                  '-DOPENEXR_INSTALL_EXAMPLES=OFF',
+                  '-DOPENEXR_BUILD_TOOLS=OFF',
+                  '-DOPENEXR_BUILD_EXAMPLES=OFF',
 
                   # Force OpenEXR to build and use a separate Imath library
                   # instead of looking for one externally. This ensures that
@@ -1310,40 +1402,30 @@ if MacOS():
 
 def InstallBLOSC(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(BLOSC_URL, context, force)):
-        # MacOS we can use the built in Zlib instead of the external one.
-        macArgs = ["-DPREFER_EXTERNAL_ZLIB=ON"]
+        # c-blosc's CMakeLists declares a cmake_minimum_required below 3.5,
+        # which is incompatible with CMake 4.x.
+        extraArgs = ["-DCMAKE_POLICY_VERSION_MINIMUM=3.5"]
+        # Prefer external zlib.
+        extraArgs += ["-DPREFER_EXTERNAL_ZLIB=ON"]
         if MacOS() and apple_utils.IsTargetArm(context):
             # Need to disable SSE for macOS ARM targets.
-            macArgs += ["-DDEACTIVATE_SSE2=ON"]
-        RunCMake(context, force, buildArgs + macArgs)
+            extraArgs += ["-DDEACTIVATE_SSE2=ON"]
+        RunCMake(context, force, buildArgs + extraArgs)
 
 BLOSC = Dependency("Blosc", InstallBLOSC, "include/blosc.h")
 
 ############################################################
 # OpenVDB
 
-OPENVDB_URL = "https://github.com/AcademySoftwareFoundation/openvdb/archive/refs/tags/v10.1.0.zip"
+OPENVDB_URL = "https://github.com/AcademySoftwareFoundation/openvdb/archive/refs/tags/v12.1.1.zip"
 
 def InstallOpenVDB(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(OPENVDB_URL, context, force)):
-        # Back-port patch from OpenVDB PR #1977 to avoid errors when building
-        # with Xcode 16.3+. This fix is anticipated to be part of an OpenVDB
-        # 12.x release, which is in the VFX Reference Platform CY2025 and is
-        # several major versions ahead of what we currently use.
-        PatchFile("openvdb/openvdb/tree/NodeManager.h",
-                  [("OpT::template eval", "OpT::eval")])
-
-        # Replace BOOST_STATIC_ASSERT to workaround an "identifier not found"
-        # build failure on Windows with Visual Studio 2022. This change already
-        # exists upstream in OpenVDB 11.0.0+.
-        PatchFile("openvdb/openvdb/tools/VelocityFields.h",
-                  [("BOOST_STATIC_ASSERT(OrderRK <= 4);",
-                    "static_assert(OrderRK <= 4);")])
-
         extraArgs = [
             '-DOPENVDB_BUILD_PYTHON_MODULE=OFF',
             '-DOPENVDB_BUILD_BINARIES=OFF',
-            '-DOPENVDB_BUILD_UNITTESTS=OFF'
+            '-DOPENVDB_BUILD_UNITTESTS=OFF',
+            '-DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON',
         ]
 
         # Make sure to use boost installed by the build script and not any
@@ -1353,9 +1435,6 @@ def InstallOpenVDB(context, force, buildArgs):
         extraArgs.append('-DBLOSC_ROOT="{instDir}"'
                          .format(instDir=context.instDir))
         extraArgs.append('-DTBB_ROOT="{instDir}"'
-                         .format(instDir=context.instDir))
-        # OpenVDB needs Half type from IlmBase
-        extraArgs.append('-DILMBASE_ROOT="{instDir}"'
                          .format(instDir=context.instDir))
 
         # Add on any user-specified extra arguments.
@@ -1368,7 +1447,7 @@ OPENVDB = Dependency("OpenVDB", InstallOpenVDB, "include/openvdb/openvdb.h")
 ############################################################
 # OpenImageIO
 
-OIIO_URL = "https://github.com/OpenImageIO/oiio/archive/refs/tags/v2.5.16.0.zip"
+OIIO_URL = "https://github.com/AcademySoftwareFoundation/OpenImageIO/archive/refs/tags/v3.1.8.0.zip"
 
 def InstallOpenImageIO(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(OIIO_URL, context, force)):
@@ -1400,18 +1479,16 @@ def InstallOpenImageIO(context, force, buildArgs):
         if not context.enablePtex:
             extraArgs.append('-DUSE_PTEX=OFF')
 
-        # Make sure to use boost installed by the build script and not any
-        # system installed boost
-        extraArgs.append('-DBoost_NO_SYSTEM_PATHS=ON')
-        # OIIO 2.5.16 requires Boost_NO_BOOST_CMAKE to be explicitly defined,
-        # else it sets it to ON.
-        extraArgs.append('-DBoost_NO_BOOST_CMAKE=OFF')
-
         # OpenImageIO 2.3.5 changed the default postfix for debug library
         # names from "" to "_d". USD's build system currently does not support
         # finding the library under this name, so as an interim workaround
         # we reset it back to its old value.
         extraArgs.append('-DCMAKE_DEBUG_POSTFIX=""')
+
+        # Homebrew-installed dependencies of OpenImageIO can cause build
+        # and link issues when building for USD, so avoid using them.
+        if MacOS():
+            extraArgs.append('-DIGNORE_HOMEBREWED_DEPS=ON')
 
         # Add on any user-specified extra arguments.
         extraArgs += buildArgs
@@ -1424,10 +1501,13 @@ OPENIMAGEIO = Dependency("OpenImageIO", InstallOpenImageIO,
 ############################################################
 # OpenColorIO
 
-OCIO_URL = "https://github.com/AcademySoftwareFoundation/OpenColorIO/archive/refs/tags/v2.2.1.zip"
+OCIO_URL = "https://github.com/AcademySoftwareFoundation/OpenColorIO/archive/refs/tags/v2.4.2.zip"
 
 def InstallOpenColorIO(context, force, buildArgs):
-    with CurrentWorkingDirectory(DownloadURL(OCIO_URL, context, force)):
+    # build ocio dest file name based on the OCIO_URL version
+    ocioDestFileName = os.path.splitext(os.path.basename(OCIO_URL))[0]
+    with CurrentWorkingDirectory(DownloadURL(OCIO_URL, context, force,
+                                             destFileName=ocioDestFileName)):
         extraArgs = ['-DOCIO_BUILD_APPS=OFF',
                      '-DOCIO_BUILD_DOCS=OFF',
                      '-DOCIO_BUILD_TESTS=OFF',
@@ -1468,15 +1548,31 @@ def InstallOpenSubdiv(context, force, buildArgs):
             '-DNO_PTEX=ON',
             '-DNO_TBB=ON',
         ]
+        # Note: Emscripten toolchain file will check presence of
+        # '-sMEMORY64=1' in 'CMAKE_C_FLAGS' to determine if a
+        # 64 bit build is to be performed
         if context.targetWasm:
+            compileFlags, _ = GetWasmCompilerFlags(context.buildTarget)
+
             extraArgs.append('-DBUILD_SHARED_LIB=OFF')
-            extraArgs.append('-DCMAKE_CXX_FLAGS="-pthread"')
-            extraArgs.append('-DCMAKE_C_FLAGS="-pthread"')
+            extraArgs.append('-DCMAKE_CXX_FLAGS="{}"'.format(compileFlags))
+            extraArgs.append('-DCMAKE_C_FLAGS="{}"'.format(compileFlags))
             extraArgs.append('-DNO_METAL=ON')
 
-        # Use Metal for macOS and all Apple embedded systems.
+        # Enable GLSL shader source so it is available for Vulkan, etc
+        # even when OpenGL is disabled.
+        extraArgs.append(
+            '-DOSD_PATCH_SHADER_SOURCE_GLSL=ON'
+        )
+
+        # Enable MSL shader source for Apple systems and disable OpenGL.
         if MacOS():
-            extraArgs.append('-DNO_OPENGL=ON')
+            extraArgs.extend([
+                '-DNO_OPENGL=ON',
+                '-DOSD_PATCH_SHADER_SOURCE_MSL=ON',
+            ])
+            if context.buildAppleFramework:
+                extraArgs.append("-DBUILD_SHARED_LIBS=OFF")
 
         # Add on any user-specified extra arguments.
         extraArgs += buildArgs
@@ -1543,7 +1639,7 @@ PYSIDE = PythonDependency("PySide", GetPySideInstructions,
 ############################################################
 # Alembic
 
-ALEMBIC_URL = "https://github.com/alembic/alembic/archive/refs/tags/1.8.5.zip"
+ALEMBIC_URL = "https://github.com/alembic/alembic/archive/refs/tags/1.8.10.zip"
 
 def InstallAlembic(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(ALEMBIC_URL, context, force)):
@@ -1572,13 +1668,11 @@ DRACO = Dependency("Draco", InstallDraco, "include/draco/compression/decode.h")
 ############################################################
 # MaterialX
 
-MATERIALX_URL = "https://github.com/AcademySoftwareFoundation/MaterialX/archive/v1.39.3.zip"
+MATERIALX_URL = "https://github.com/AcademySoftwareFoundation/MaterialX/archive/v1.39.5.zip"
 
 def InstallMaterialX(context, force, buildArgs):
     with CurrentWorkingDirectory(DownloadURL(MATERIALX_URL, context, force)):
-        cmakeOptions = ['-DMATERIALX_BUILD_SHARED_LIBS=ON',
-                        '-DMATERIALX_BUILD_TESTS=OFF'
-        ]
+        cmakeOptions = ['-DMATERIALX_BUILD_TESTS=OFF']
 
         if MacOSTargetEmbedded(context):
             # The materialXShaderGen in hdSt assumes the GLSL shadergen is
@@ -1598,6 +1692,10 @@ def InstallMaterialX(context, force, buildArgs):
                         '        add_subdirectory(source/MaterialXRenderGlsl)\n' +
                         '    endif()')
                        ], multiLineMatches=True)
+        if MacOS() and context.buildAppleFramework:
+            cmakeOptions.extend(["-DMATERIALX_BUILD_SHARED_LIBS=OFF"])
+        else:
+            cmakeOptions.extend(["-DMATERIALX_BUILD_SHARED_LIBS=ON"])
 
         cmakeOptions += buildArgs
         RunCMake(context, force, cmakeOptions)
@@ -1639,28 +1737,21 @@ EMBREE = Dependency("Embree", InstallEmbree,
                     "include/embree4/rtcore.h")
 
 ############################################################
-# AnimX
+############################################################
+# PMC
 
-# This GitHub project has no releases, so we fixed on the latest commit as of
-# 2024-02-06 - 5db8ee4, which was committed on 2018-11-05
-ANIMX_URL = "https://github.com/Autodesk/animx/archive/5db8ee416d5fa7050357f498d4dcfaa6ff3f7738.zip"
+PMC_URL = "https://gitlab.com/AOMediaVVM/reference-software/aomedia-pmc/-/archive/v18.0/aomedia-pmc-v18.0.zip"
 
-def InstallAnimX(context, force, buildArgs):
-    with CurrentWorkingDirectory(DownloadURL(ANIMX_URL, context, force)):
-        # AnimX strangely installs its output to the inst root, rather than the
-        # lib subdirectory.  Fix.
-        PatchFile("src/CMakeLists.txt",
-                  [("LIBRARY DESTINATION .", "LIBRARY DESTINATION lib")])
-
-        extraArgs = [
-            '-DANIMX_BUILD_MAYA_TESTSUITE=OFF',
-            '-DMAYA_64BIT_TIME_PRECISION=ON',
-            '-DANIMX_BUILD_SHARED=ON',
-            '-DANIMX_BUILD_STATIC=OFF'
+def InstallPmc(context, force, buildArgs):
+    with CurrentWorkingDirectory(DownloadURL(PMC_URL, context, force)):
+        cmakeOptions = [
+            '-DPMC_LIB_ONLY=TRUE',
+            '-DCMAKE_POSITION_INDEPENDENT_CODE=ON',
         ]
-        RunCMake(context, force, extraArgs)
+        cmakeOptions += buildArgs
+        RunCMake(context, force, cmakeOptions)
 
-ANIMX = Dependency("AnimX", InstallAnimX, "include/animx.h")
+PMC = Dependency("Pmc", InstallPmc, "include/pmc/pmDecoder.hpp")
 
 
 ############################################################
@@ -1672,6 +1763,7 @@ def InstallUSD(context, force, buildArgs):
 
         extraArgs.append('-DPXR_PREFER_SAFETY_OVER_SPEED={}'
                          .format('ON' if context.safetyFirst else 'OFF'))
+        extraArgs.append(f"-DPXR_ENABLE_COMPILER_CACHE={'ON' if context.useCompilerCache else 'OFF'}")
 
         if context.buildOneTBB:
             extraArgs.append('-DPXR_FIND_TBB_IN_CONFIG=ON')
@@ -1680,6 +1772,10 @@ def InstallUSD(context, force, buildArgs):
 
         if context.buildPython:
             extraArgs.append('-DPXR_ENABLE_PYTHON_SUPPORT=ON')
+
+            if context.pythonInstallDir is not None:
+                extraArgs.append('-DPXR_PYTHON_INSTALL_DIR={}'
+                                 .format(context.pythonInstallDir))
 
             # Many people on Windows may not have Python libraries with debug
             # symbols (denoted by a '_d') installed. This is the common
@@ -1852,21 +1948,23 @@ def InstallUSD(context, force, buildArgs):
         else:
             extraArgs.append('-DPXR_ENABLE_MATERIALX_SUPPORT=OFF')
 
-        if context.buildMayapyTests:
-            extraArgs.append('-DPXR_BUILD_MAYAPY_TESTS=ON')
-            extraArgs.append('-DMAYAPY_LOCATION="{mayapyLocation}"'
-                             .format(mayapyLocation=context.mayapyLocation))
+        if context.buildPmc:
+            extraArgs.append('-DPXR_BUILD_PMC_PLUGIN=ON')
         else:
-            extraArgs.append('-DPXR_BUILD_MAYAPY_TESTS=OFF')
-
-        if context.buildAnimXTests:
-            extraArgs.append('-DPXR_BUILD_ANIMX_TESTS=ON')
-        else:
-            extraArgs.append('-DPXR_BUILD_ANIMX_TESTS=OFF')
+            extraArgs.append('-DPXR_BUILD_PMC_PLUGIN=OFF')
 
         if Windows() and not context.targetWasm:
             # Increase the precompiled header buffer limit.
             extraArgs.append('-DCMAKE_CXX_FLAGS="/Zm150"')
+
+        if MacOS():
+            if context.buildAppleFramework:
+                extraArgs.append('-DPXR_BUILD_APPLE_FRAMEWORK=ON')
+                # link to static libs for TBB and OSD when building a framework
+                extraArgs.append('-DTBB_USE_STATIC_LIBS=ON')
+                extraArgs.append('-DOPENSUBDIV_USE_STATIC_LIBS=ON')
+            else:
+                extraArgs.append('-DPXR_BUILD_APPLE_FRAMEWORK=OFF')
 
         # Make sure to use boost installed by the build script and not any
         # system installed boost
@@ -1896,6 +1994,12 @@ def InstallUSD(context, force, buildArgs):
                 .format(os.path.join(context.instDir, 'lib/libosdCPU.a')))
 
             extraArgs.append('-DBUILD_SHARED_LIBS=OFF')
+
+            compileFlags, linkFlags = GetWasmCompilerFlags(context.buildTarget)
+
+            extraArgs.append('-DCMAKE_CXX_FLAGS="{}"'.format(compileFlags))
+            extraArgs.append('-DCMAKE_C_FLAGS="{}"'.format(compileFlags))
+            extraArgs.append('-DCMAKE_EXE_LINKER_FLAGS="{}"'.format(linkFlags))
 
         RunCMake(context, force, extraArgs, context.usdInstDir)
 
@@ -2014,11 +2118,27 @@ group.add_argument("--ignore-paths", type=str, nargs="*", default=[],
 group.add_argument("--build-target",
                     default=GetBuildTargetDefault(),
                     choices=GetBuildTargets(),
+                    type=str.lower,
                     help=("Build target for cross compilation. "
                             "(default: {})".format(
                             GetBuildTargetDefault())))
 
 if MacOS():
+    subgroup = group.add_mutually_exclusive_group()
+    subgroup.add_argument(
+        "--build-apple-framework",
+        dest="build_apple_framework",
+        action="store_true",
+        default=None,
+        help=("Build USD as an Apple Framework "
+              "(Default if using embedded platforms)"))
+    subgroup.add_argument(
+        "--no-build-apple-framework",
+        dest="build_apple_framework",
+        action="store_false",
+        default=None,
+        help="Do not build USD as an Apple Framework (Default if macOS)")
+
     if apple_utils.IsHostArm():
         # Intel Homebrew stores packages in /usr/local which unfortunately can
         # be where a lot of other things are too. So we only add this flag on arm macs.
@@ -2048,12 +2168,21 @@ group.add_argument("--generator", type=str,
 group.add_argument("--toolset", type=str,
                    help=("CMake toolset to use when building libraries with "
                          "cmake"))
+subgroup = group.add_mutually_exclusive_group()
+subgroup.add_argument("--compiler-cache", dest="use_compiler_cache", action="store_true",
+                      default=not Windows(),
+                      help="Use ccache to enable faster iterative builds. (default on macOS and Linux)")
+subgroup.add_argument("--no-compiler-cache", dest="use_compiler_cache", action="store_false",
+                      help="Do not use ccache. (default on Windows)")
 if MacOS():
     codesignDefault = True if apple_utils.IsHostArm() else False
     group.add_argument("--codesign", dest="macos_codesign",
                        default=codesignDefault, action="store_true",
                        help=("Enable code signing for macOS builds "
                              "(defaults to enabled on Apple Silicon)"))
+    group.add_argument("--codesign-id", dest="macos_codesign_id", type=str,
+                       help=("A specific code-sign ID to use. If not provided, "
+                             "the build will try and find one or use '-'"))
 
 if Linux():
     group.add_argument("--use-cxx11-abi", type=int, choices=[0, 1],
@@ -2155,6 +2284,12 @@ subgroup.add_argument("--no-debug-python", dest="debug_python",
                       action="store_false", help=
                       "Don't define Boost Python Debug if your Python "
                       "library comes with Debugging symbols.")
+
+group.add_argument("--python-install-dir", type=str,
+                   dest="python_install_dir", default=None,
+                   help=("Directory to install USD Python bindings, relative "
+                         "to the install prefix or absolute. Defaults to the "
+                         "Python site-packages directory."))
 
 (NO_IMAGING, IMAGING, USD_IMAGING) = (0, 1, 2)
 
@@ -2260,30 +2395,18 @@ subgroup.add_argument("--no-materialx", dest="build_materialx", action="store_fa
 group = parser.add_argument_group(title="TBB Options")
 subgroup = group.add_mutually_exclusive_group()
 subgroup.add_argument("--onetbb", dest="build_onetbb", action="store_true",
-                      default=False,
-                      help="Build using oneTBB instead of TBB")
+                      default=True,
+                      help="Build using oneTBB (default)")
 subgroup.add_argument("--no-onetbb", dest="build_onetbb", action="store_false",
-                      help="Build using TBB (default)")
+                      help="Build using TBB2020 instead of oneTBB")
 
-group = parser.add_argument_group(title="Spline Test Options")
+group = parser.add_argument_group(title="AOMedia Polygonal Mesh Coding Options")
 subgroup = group.add_mutually_exclusive_group()
-subgroup.add_argument("--mayapy-tests",
-                      dest="build_mayapy_tests", action="store_true",
+subgroup.add_argument("--pmc", dest="build_pmc", action="store_true",
                       default=False,
-                      help="Build mayapy spline tests")
-subgroup.add_argument("--no-mayapy-tests",
-                      dest="build_mayapy_tests", action="store_false",
-                      help="Do not build mayapy spline tests (default)")
-group.add_argument("--mayapy-location", type=str,
-                   help="Directory where mayapy is installed")
-subgroup = group.add_mutually_exclusive_group()
-subgroup.add_argument("--animx-tests",
-                      dest="build_animx_tests", action="store_true",
-                      default=False,
-                      help="Build AnimX spline tests")
-subgroup.add_argument("--no-animx-tests",
-                      dest="build_animx_tests", action="store_false",
-                      help="Do not build AnimX spline tests (default)")
+                      help="Build PMC library for USD")
+subgroup.add_argument("--no-pmc", dest="build_pmc", action="store_false",
+                      help="Do not build PMC library for USD (default)")
 
 args = parser.parse_args()
 
@@ -2326,6 +2449,7 @@ class InstallContext:
         self.cmakeGenerator = args.generator
         self.cmakeToolset = args.toolset
         self.cmakeBuildArgs = args.cmake_build_args
+        self.useCompilerCache = args.use_compiler_cache
 
         # Number of jobs
         self.numJobs = args.jobs
@@ -2365,18 +2489,30 @@ class InstallContext:
 
         self.ignorePaths = args.ignore_paths or []
         # Build target and code signing
-        self.targetWasm = (args.build_target == TARGET_WASM)
+        self.targetWasm = (args.build_target == TARGET_WASM or 
+                           args.build_target == TARGET_WASM64)
         self.buildTarget = args.build_target
         if MacOS():
-            apple_utils.SetTarget(self, self.buildTarget)
+            apple_utils.SetTarget(self)
 
-            self.macOSCodesign = \
-                (args.macos_codesign if hasattr(args, "macos_codesign")
-                 else False)
+            self.macOSCodesign = False
+            if args.macos_codesign and not self.targetWasm:
+                self.macOSCodesign = (args.macos_codesign_id or 
+                                      apple_utils.GetCodeSignID())
             if apple_utils.IsHostArm() and args.ignore_homebrew:
                 self.ignorePaths.append("/opt/homebrew")
+
+            if args.build_apple_framework is None:
+                self.buildAppleFramework = MacOSTargetEmbedded(self)
+            else:
+                self.buildAppleFramework = args.build_apple_framework
+
+            if self.buildAppleFramework:
+                self.buildShared = False
+                self.buildMonolithic = True
         else:
             self.buildTarget = ""
+            self.buildAppleFramework = False
 
         self.useCXX11ABI = \
             (args.use_cxx11_abi if hasattr(args, "use_cxx11_abi") else None)
@@ -2387,13 +2523,15 @@ class InstallContext:
         self.forceBuild = [dep.lower() for dep in args.force_build]
 
         # Some components are disabled for embedded build targets
-        embedded = MacOSTargetEmbedded(self)
+        embedded = MacOSTargetEmbedded(self) or self.buildAppleFramework
 
         # Optional components
         self.buildTests = (args.build_tests and not embedded)
         self.buildPython = (args.build_python and
                             not embedded and
                             not self.targetWasm)
+
+        self.pythonInstallDir = args.python_install_dir
         self.buildExamples = (args.build_examples and
                               not embedded and
                               not self.targetWasm)
@@ -2463,10 +2601,8 @@ class InstallContext:
         # Note: wasm build requires requires building oneTBB
         self.buildOneTBB = args.build_onetbb or self.targetWasm
 
-        # - Spline Tests
-        self.buildMayapyTests = args.build_mayapy_tests
-        self.mayapyLocation = args.mayapy_location
-        self.buildAnimXTests = args.build_animx_tests
+        # - AOMedia Polygonal Mesh Coding
+        self.buildPmc = args.build_pmc
 
     def GetBuildArguments(self, dep):
         return self.buildArgs.get(dep.name.lower(), [])
@@ -2510,7 +2646,7 @@ if context.buildOneTBB or context.targetWasm:
 requiredDependencies = [TBB]
 
 if context.buildAlembic:
-    requiredDependencies += [ZLIB, OPENEXR, ALEMBIC]
+    requiredDependencies += [OPENEXR, ALEMBIC]
 
 if context.buildDraco:
     requiredDependencies += [DRACO]
@@ -2525,13 +2661,15 @@ if context.buildImaging:
     requiredDependencies += [OPENSUBDIV]
 
     if context.enableOpenVDB:
-        requiredDependencies += [ZLIB, TBB, BLOSC, BOOST, OPENEXR, OPENVDB]
+        requiredDependencies += [ZLIB, TBB, BLOSC, BOOST, OPENVDB]
     
-    if context.buildOIIO:
-        requiredDependencies += [ZLIB, BOOST, JPEG, TIFF, PNG, OPENEXR, OPENIMAGEIO]
-
+    # When OCIO is required, we need to make sure it's built before OIIO, since
+    # OIIO is dependent on OCIO.
     if context.buildOCIO:
         requiredDependencies += [ZLIB, OPENCOLORIO]
+
+    if context.buildOIIO:
+        requiredDependencies += [ZLIB, JPEG, TIFF, PNG, OPENEXR, OPENCOLORIO, OPENIMAGEIO]
 
     if context.buildEmbree:
         requiredDependencies += [TBB, EMBREE]
@@ -2539,10 +2677,10 @@ if context.buildImaging:
 if context.buildUsdview:
     requiredDependencies += [PYOPENGL, PYSIDE]
 
-if context.buildAnimXTests:
-    requiredDependencies += [ANIMX]
+if context.buildPmc:
+    requiredDependencies += [PMC]
 
-# Wasm, Linux and MacOS provide zlib. Skipping it here avoids issues where a host 
+# Wasm, Linux and MacOS provide zlib. Skipping it here avoids issues where a host
 # application loads a different version of zlib than the one we build against.
 # Building zlib is the default when a dependency requires it, although OpenUSD
 # itself does not require it. The --no-zlib flag can be passed to the build
@@ -2585,9 +2723,6 @@ if context.targetWasm:
         sys.exit(1)
     if "--python" in sys.argv:
         PrintError("Cannot build python components for wasm build targets")
-        sys.exit(1)
-    if "--examples" in sys.argv:
-        PrintError("Cannot build examples for wasm build targets")
         sys.exit(1)
     if "--tutorials" in sys.argv:
         PrintError("Cannot build tutorials for wasm build targets")
@@ -2680,8 +2815,8 @@ if which("cmake"):
         # visionOS support was added in CMake 3.28
         cmake_required_version = (3, 28)
     else:
-        # OpenUSD requires CMake 3.26+
-        cmake_required_version = (3, 26)
+        # OpenUSD requires CMake 3.27+
+        cmake_required_version = (3, 27)
 
     cmake_version = GetCMakeVersion()
     if not cmake_version:
@@ -2754,22 +2889,6 @@ if PYSIDE in requiredDependencies:
                    .format(" or ".join(set(pyside2Uic+pyside6Uic))))
         sys.exit(1)
 
-if context.buildMayapyTests:
-    if not context.buildPython:
-        PrintError("--mayapy-tests requires --python")
-        sys.exit(1)
-    if not context.buildTests:
-        PrintError("--mayapy-tests requires --tests")
-        sys.exit(1)
-    if not context.mayapyLocation:
-        PrintError("--mayapy-tests requires --mayapy-location")
-        sys.exit(1)
-
-if context.buildAnimXTests:
-    if not context.buildTests:
-        PrintError("--animx-tests requires --tests")
-        sys.exit(1)
-
 # Summarize
 summaryMsg = """
 Building with settings:
@@ -2790,35 +2909,39 @@ if context.useCXX11ABI is not None:
     Use C++11 ABI               {useCXX11ABI}
 """
 
+if MacOS():
+    summaryMsg += """\
+    Framework Build             {buildAppleFramework}
+"""
+
 summaryMsg += """\
-    Variant                     {buildVariant}
-    Target                      {buildTarget}
-    UsdValidation               {buildUsdValidation}
-    Imaging                     {buildImaging}
-      Ptex support:             {enablePtex}
-      OpenVDB support:          {enableOpenVDB}
-      ImageIO support:          {buildImageIO}
-      OpenImageIO support:      {buildOIIO} 
-      OpenColorIO support:      {buildOCIO} 
-      Embree support:           {buildEmbree}
-      PRMan support:            {buildPrman}
-    UsdImaging                  {buildUsdImaging}
-      usdview:                  {buildUsdview}
-    MaterialX support           {buildMaterialX}
-    Python support              {buildPython}
-      Python Debug:             {debugPython}
-      Python docs:              {buildPythonDocs}
-    Documentation               {buildHtmlDocs}
-    Tests                       {buildTests}
-      Mayapy Tests:             {buildMayapyTests}
-      AnimX Tests:              {buildAnimXTests}
-    Examples                    {buildExamples}
-    Tutorials                   {buildTutorials}
-    Vulkan                      {buildVulkan}
-    Metal                       {buildMetal}
-    Tools                       {buildTools}
-    Alembic Plugin              {buildAlembic}
-    Draco Plugin                {buildDraco}
+    Variant                          {buildVariant}
+    Target                           {buildTarget}
+    UsdValidation                    {buildUsdValidation}
+    Imaging                          {buildImaging}
+      Ptex support:                  {enablePtex}
+      OpenVDB support:               {enableOpenVDB}
+      ImageIO support:               {buildImageIO}
+      OpenImageIO support:           {buildOIIO}
+      OpenColorIO support:           {buildOCIO}
+      Embree support:                {buildEmbree}
+      PRMan support:                 {buildPrman}
+      Vulkan support:                {buildVulkan}
+      Metal support:                 {buildMetal}
+    UsdImaging                      {buildUsdImaging}
+      usdview:                       {buildUsdview}
+    MaterialX support                {buildMaterialX}
+    Python support                   {buildPython}
+      Python Debug:                  {debugPython}
+      Python docs:                   {buildPythonDocs}
+    Documentation                    {buildHtmlDocs}
+    Tests                            {buildTests}
+    Examples                         {buildExamples}
+    Tutorials                        {buildTutorials}
+    Tools                            {buildTools}
+    Alembic Plugin                   {buildAlembic}
+    Draco Plugin                     {buildDraco}
+    AOMedia Polygonal Mesh Coding    {buildPmc}
 
   Dependencies                  {dependencies}"""
 
@@ -2876,6 +2999,7 @@ summaryMsg = summaryMsg.format(
                   else "Release w/ Debug Info" if context.buildRelWithDebug
                   else ""),
     buildTarget=(context.buildTarget),
+    buildAppleFramework=("On" if context.buildAppleFramework else "Off"),
     buildImaging=("On" if context.buildImaging else "Off"),
     enablePtex=("On" if context.enablePtex else "Off"),
     enableOpenVDB=("On" if context.enableOpenVDB else "Off"),
@@ -2899,9 +3023,8 @@ summaryMsg = summaryMsg.format(
     buildUsdValidation=("On" if context.buildUsdValidation else "Off"),
     buildAlembic=("On" if context.buildAlembic else "Off"),
     buildDraco=("On" if context.buildDraco else "Off"),
+    buildPmc=("On" if context.buildPmc else "Off"),
     buildMaterialX=("On" if context.buildMaterialX else "Off"),
-    buildMayapyTests=("On" if context.buildMayapyTests else "Off"),
-    buildAnimXTests=("On" if context.buildAnimXTests else "Off"),
     omittedSchemaGenScripts=(", ".join(omittedSchemaGenScripts)))
 
 Print(summaryMsg)
@@ -2946,8 +3069,13 @@ except Exception as e:
     sys.exit(1)
 
 # Done. Print out a final status message.
+usdCMakeBuildDir = os.path.join(context.buildDir,
+                                os.path.basename(context.usdSrcDir))
+pythonInstallDir = GetCMakeCacheValue(usdCMakeBuildDir, "PXR_PYTHON_INSTALL_DIR")
 requiredInPythonPath = set([
-    os.path.join(context.usdInstDir, "lib", "python")
+    os.path.join(context.usdInstDir, pythonInstallDir)
+    if pythonInstallDir is not None else
+    "<unknown: could not read PXR_PYTHON_INSTALL_DIR from CMake cache>"
 ])
 requiredInPythonPath.update(extraPythonPaths)
 
@@ -2965,7 +3093,9 @@ if Windows():
 
 if MacOS():
     if context.macOSCodesign:
-        apple_utils.Codesign(context.usdInstDir, verbosity > 1)
+        apple_utils.Codesign(context.usdInstDir,
+                             identifier=context.macOSCodesign,
+                             verbose_output=verbosity > 1)
 
 additionalInstructions = any([context.buildPython, context.buildTools, context.buildPrman])
 if additionalInstructions:
@@ -2984,7 +3114,10 @@ if context.buildPython or context.buildTools:
     The following in your PATH environment variable:
     {requiredInPath}""".format(
         requiredInPath="\n    ".join(sorted(requiredInPath))))
-    
+
 if context.buildPrman:
     Print("See documentation at http://openusd.org/docs/RenderMan-USD-Imaging-Plugin.html "
           "for setting up the RenderMan plugin.\n")
+
+if context.buildAppleFramework:
+        Print("\nSee documentation in README.md for using the framework in XCode.")

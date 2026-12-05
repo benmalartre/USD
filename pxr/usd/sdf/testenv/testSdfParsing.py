@@ -47,6 +47,12 @@ class TestSdfParsing(unittest.TestCase):
         # This will mean that your new test runs first and you can spot
         # failures much quicker.
         testFiles = '''
+        233_dictionary_pathExpressions.usda
+        232_bad_layer_with_utf32_BOM.usda
+        231_bad_layer_with_utf16_BOM.usda
+        230_bad_layer_with_utf8_BOM.usda
+        229_bad_spline_extrap_loop_boundary.usda
+        228_spline_extrap_loop_boundary.usda
         227_arrayEdits.usda
         226_version_1.1.usda
         225_multiline_with_SplineKnotParamList.usda
@@ -308,8 +314,12 @@ class TestSdfParsing(unittest.TestCase):
                 print('\tReading "%s"' % layerFile)
                 try:
                     layer = Sdf.Layer.FindOrOpen( layerFile )
-                except Tf.ErrorException:
+                except Tf.ErrorException as error:
                     # Parsing errors should always be Tf.ErrorExceptions
+                    if '_BOM' in file:
+                        self.assertIn(
+                            'please convert the file to UTF-8 without the BOM',
+                            str(error))
                     print('\tErrors encountered, as expected')
                     print('\tPassed')
                     continue

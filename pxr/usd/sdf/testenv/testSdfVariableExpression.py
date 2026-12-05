@@ -159,7 +159,107 @@ class TestSdfVariableExpression(unittest.TestCase):
         # Test invalid expressions
         self.assertInvalid("`${FO-O}`")
         self.assertInvalid("`${FOO`")
-        
+
+    def test_VarExpressionWithFallbacks(self):
+        """Test variable expressions with fallback values consisting of just a
+        top-level substitution."""
+
+        self.assertEvaluates(
+            "`${FOO:1234}`", {},
+            expected=1234,
+            expectedUsedVars=["FOO"])
+
+        self.assertEvaluates(
+            "`${FOO:'usd'}`", {},
+            expected='usd',
+            expectedUsedVars=["FOO"])
+
+        self.assertEvaluates(
+            "`${FOO:true}`", {},
+            expected=True,
+            expectedUsedVars=["FOO"])
+
+        # A "${" in a fallback string can be escaped to produce a literal;
+        # it is not treated as a variable reference.
+        self.assertEvaluates(
+            r"`${FOO:'\${VAR}_value'}`", {},
+            expected="${VAR}_value",
+            expectedUsedVars=["FOO"])
+
+    def test_VarExpressionWithListFallbacks(self):
+        """Test variable expressions whose fallback value is a list."""
+
+        self.assertEvaluates(
+            "`${FOO:[1, 2, 3]}`", {},
+            expected=Vt.Int64Array([1, 2, 3]),
+            expectedUsedVars=["FOO"])
+
+        self.assertEvaluates(
+            "`${FOO:['a', 'b']}`", {},
+            expected=Vt.StringArray(['a', 'b']),
+            expectedUsedVars=["FOO"])
+
+        self.assertEvaluates(
+            "`${FOO:[]}`", {},
+            expected=[],
+            expectedUsedVars=["FOO"])
+
+        self.assertEvaluates(
+            "`${FOO:[1, 2, 3]}`", {"FOO" : Vt.Int64Array([4, 5])},
+            expected=Vt.Int64Array([4, 5]),
+            expectedUsedVars=["FOO"])
+
+    def test_VarExpressionWithInvalidFallbacks(self):
+        # Fallback values only support literals, or lists of literals
+        self.assertInvalid("`${FOO:if(true, 10, 20)}`")
+        self.assertInvalid("`${FOO:if(${B}, 1, 0)}`")
+        self.assertInvalid("`\"${FOO:if(true, '/shots', '/prod')}\"`")
+        self.assertInvalid("`${FOO:${BAR}}`")
+        self.assertInvalid("`${FOO:None}`")
+        self.assertInvalid("`${FOO:[${BAR}, 2, 3]}`")
+        self.assertInvalid("`${FOO:[if(true, 1, 2), 3]}`")
+        self.assertInvalid("`${FOO:['a', None]}`")
+
+        # Inline variable references are not allowed within a fallback string,
+        self.assertInvalid("`${FOO:'${BAR}_x'}`")
+        self.assertInvalid("`\"${FOO:'${BAR}_x'}\"`")
+        self.assertInvalid("`${FOO:['a_${BAR}', 'b']}`")
+
+        errors = Sdf.VariableExpression("`${FOO:'${BAR}_x'}`").GetErrors()
+        self.assertTrue(any(
+            "Variable references are not allowed in fallback string values"
+            in e for e in errors), errors)
+
+    def test_VarExpressionWithFallbacksInString(self):
+        """Test fallback values on variable references embedded 
+        within a string"""
+
+        self.assertEvaluates(
+            "`\"${FOO:'/shots'}/shot.usda\"`", {},
+            expected="/shots/shot.usda",
+            expectedUsedVars=["FOO"])
+
+        self.assertEvaluates(
+            "`\"${FOO:'/shots'}/shot.usda\"`", {"FOO" : "/prod"},
+            expected="/prod/shot.usda",
+            expectedUsedVars=["FOO"])
+
+        self.assertInvalid("`\"${FOO:'${BAR}_x'}\"`")
+
+        self.assertEvaluates(
+            r'''`"${FOO:'\${BAR}_x'}"`''', {},
+            expected="${BAR}_x",
+            expectedUsedVars=["FOO"])
+
+        self.assertEvaluationErrors(
+            "`\"${B:42}\"`", {},
+            ["String value required for substituting variable 'B', got int."])
+
+        # A list fallback in a string context cannot be substituted
+        self.assertEvaluationErrors(
+            "`\"${B:[1, 2]}\"`", {},
+            ["String value required for substituting variable 'B', got list."])
+
     def test_StringExpressions(self):
         """Test string expressions."""
 
@@ -205,6 +305,12 @@ class TestSdfVariableExpression(unittest.TestCase):
             {"A" : "substitution", "B" : "works"},
             expected="string_substitution_works",
             expectedUsedVars=["A", "B"])
+
+        self.assertEvaluates(
+            '''`'string_${A}_${B}'`''',
+            {},
+            expected="string_${A}_${B}",
+            expectedUsedVars=[])
 
         # 'None' is considered an empty string for substitution purposes.
         self.assertEvaluates(
@@ -523,19 +629,34 @@ class TestSdfVariableExpression(unittest.TestCase):
                 self.assertEvaluates(
                     _MakeExpression(*testCase), {}, comparator(testCase))
 
-            # Verify that invalid combinations return the expected errors.
-            testCases = [
-                (True, 1, 
-                 "{}: Invalid type int for argument 1".format(fnName)),
-                (True, "'foo'", 
-                 "{}: Invalid type string for argument 1".format(fnName)),
-                (True, "None",
-                 "{}: Invalid type None for argument 1".format(fnName))
-            ]
+            # Verify that passing in types other than bool result in the
+            # expected errors.
+            expr = _MakeExpression(1, "'foo'", "None")
+            self.assertEvaluationErrors(
+                expr, {}, 
+                ["{}: Invalid type int for argument 0".format(fnName),
+                 "{}: Invalid type string for argument 1".format(fnName),
+                 "{}: Invalid type None for argument 2".format(fnName)
+            ])
+            
+            # Evaluating the above expression returns no value since none
+            # of the operands were valid.
+            expr = Sdf.VariableExpression(expr)
+            self.assertEqual(expr.Evaluate({}).value, None)
 
-            for testCase in testCases:
-                self.assertEvaluationErrors(
-                    _MakeExpression(*testCase[0:2]), {}, [testCase[2]])
+            # Verify that short-circuiting works. Evaluation should stop
+            # before the invalid argument is reached, avoiding the "invalid
+            # type" error.
+            if fnName == "and":
+                self.assertEvaluates(
+                    _MakeExpression(False, "1"), {}, False)
+                self.assertEvaluates(
+                    _MakeExpression(True, False, "1"), {}, False)
+            elif fnName == "or":
+                self.assertEvaluates(
+                    _MakeExpression(True, "1"), {}, True)
+                self.assertEvaluates(
+                    _MakeExpression(False, True, "1"), {}, True)
 
         _Test("and", lambda l: all(l))
         _Test("or", lambda l: any(l))
@@ -554,6 +675,69 @@ class TestSdfVariableExpression(unittest.TestCase):
             "`not('foo')`", {}, ["not: Invalid type string for argument"])
         self.assertEvaluationErrors(
             "`not(None)`", {}, ["not: Invalid type None for argument"])
+
+    def test_MatchesRegex(self):
+        """Tests matches_regex function and error conditions"""
+
+        # Test basic matching patterns
+        self.assertEvaluates(
+            "`matches_regex(${S}, 'shot_[[:digit:]]\{2\}\.usd')`", 
+            {'S' : "shot_10.usd"}, True)
+        self.assertEvaluates(
+            "`matches_regex(${S}, 'shot_[[:digit:]]\{2\}\.usd')`", 
+            {'S' : "Shot_10.usd"}, False)
+        self.assertEvaluates(
+            "`matches_regex(${S}, 'shot_[AB]\.usd[ac]')`", 
+            {'S' : "shot_A.usdc"}, True)
+        self.assertEvaluates(
+            "`matches_regex(${S}, 'shot_[AB]\.usd[ac]')`", 
+            {'S' : "shot_B.usda"}, True)
+        self.assertEvaluates(
+            "`matches_regex(${S}, 'shot_[AB]\.usd')`", 
+            {'S' : "shot_C.usd"}, False)
+        self.assertEvaluates(
+            "`matches_regex(${S}, 'shot_[A-Z]\.usd')`", 
+            {'S' : "shot_B.usd"}, True)
+        self.assertEvaluates(
+            "`matches_regex(${S}, 'shot_[A-Z]\.usd')`", 
+            {'S' : "shot_b.usd"}, False)
+        
+        self.assertEvaluates(
+            "`matches_regex(${S}, 'shot_[1-9]+\.usd?')`", 
+            {'S' : "shot_17.usda"}, True)
+        self.assertEvaluates(
+            "`matches_regex(${S}, 'shot_[1-9]+\.usd?')`", 
+            {'S' : "shot_09.usda"}, False)
+        
+        # Simulating startswith / endswith
+        self.assertEvaluates(
+            "`matches_regex(${S}, '^shot.*')`", 
+            {'S' : "shot_101_final.usd"}, True)
+        self.assertEvaluates(
+            "`matches_regex(${S}, '.*final.usd$')`", 
+            {'S' : "shot_101_final.usd"}, True)
+        
+        # Test list matching patterns
+        self.assertEvaluates(
+            "`matches_regex([${A}, ${B}], 'layer.*')`", 
+            {'A':'shot1.usd', 'B':'layer1.usd'}, 
+            True)
+        
+        self.assertEvaluates(
+            "`matches_regex([${A}, ${B}], 'layer.*')`", 
+            {'A':'shot1.usd', 'B':'shot2.usd'}, 
+            False)
+        
+        # Test error states
+        self.assertEvaluationErrors(
+            "`matches_regex(1, 'a')`", {},
+            ["matches_regex: Value to search must be string[] or string"])
+        self.assertEvaluationErrors(
+            "`matches_regex('shot1', 7)`", {},
+            ["matches_regex: Pattern to match must be a string"])
+        self.assertEvaluationErrors(
+            "`matches_regex(['shot1', 'shot2'], 7)`", {},
+            ["matches_regex: Pattern to match must be a string"])
 
     def test_Contains(self):
         """Test contains function."""

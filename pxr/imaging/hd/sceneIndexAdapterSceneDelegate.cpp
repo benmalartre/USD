@@ -25,13 +25,16 @@
 #include "pxr/imaging/hd/material.h"
 #include "pxr/imaging/hd/meshTopology.h"
 #include "pxr/imaging/hd/prefixingSceneIndex.h"
+#include "pxr/imaging/hd/primIdSchema.h"
 #include "pxr/imaging/hd/renderDelegate.h"
 #include "pxr/imaging/hd/renderSettings.h"
 #include "pxr/imaging/hd/repr.h"
 #include "pxr/imaging/hd/sceneDelegate.h"
 #include "pxr/imaging/hd/sceneIndex.h"
 #include "pxr/imaging/hd/sceneIndexObserver.h"
+#include "pxr/imaging/hd/sceneIndexPrimView.h"
 #include "pxr/imaging/hd/schemaTypeDefs.h"
+#include "pxr/imaging/hd/systemMessages.h"
 #include "pxr/imaging/hd/tokens.h"
 #include "pxr/imaging/hd/topology.h"
 #include "pxr/imaging/hd/types.h"
@@ -48,6 +51,7 @@
 #include "pxr/imaging/hd/cubeSchema.h"
 #include "pxr/imaging/hd/cylinderSchema.h"
 #include "pxr/imaging/hd/displayFilterSchema.h"
+#include "pxr/imaging/hd/energyFilterSchema.h"
 #include "pxr/imaging/hd/extComputationInputComputationSchema.h"
 #include "pxr/imaging/hd/extComputationOutputSchema.h"
 #include "pxr/imaging/hd/extComputationPrimvarSchema.h"
@@ -84,6 +88,7 @@
 #include "pxr/imaging/hd/visibilitySchema.h"
 #include "pxr/imaging/hd/volumeFieldBindingSchema.h"
 #include "pxr/imaging/hd/volumeFieldSchema.h"
+#include "pxr/imaging/hd/volumeSchema.h"
 #include "pxr/imaging/hd/xformSchema.h"
 
 #include "pxr/imaging/hf/perfLog.h"
@@ -147,16 +152,16 @@ HdSceneIndexAdapterSceneDelegate::HdSceneIndexAdapterSceneDelegate(
     SdfPath const &delegateID)
 : HdSceneDelegate(parentIndex, delegateID)
 , _inputSceneIndex(inputSceneIndex)
+, _didAddOrRemovePrimsSinceLastSync(false)
 , _sceneDelegatesBuilt(false)
 , _cachedLocatorSet()
 , _cachedDirtyBits(0)
 , _cachedPrimType()
 {
-
+    // The registered name is typically used in UI tools like the HSD.
+    // Make it simple to read.
     std::string registeredName = ArchStringPrintf(
-        "delegate adapter: %s @ %s",
-            delegateID.GetString().c_str(),
-            parentIndex->GetInstanceName().c_str());
+        "[Terminal SI] %s", parentIndex->GetInstanceName().c_str());
 
     HdSceneIndexNameRegistry::GetInstance().RegisterNamedSceneIndex(
         registeredName, inputSceneIndex);
@@ -164,6 +169,11 @@ HdSceneIndexAdapterSceneDelegate::HdSceneIndexAdapterSceneDelegate(
     // XXX: note that we will likely want to move this to the Has-A observer
     // pattern we're using now...
     _inputSceneIndex->AddObserver(HdSceneIndexObserverPtr(this));
+
+
+    for (const SdfPath &primPath : HdSceneIndexPrimView(inputSceneIndex)) {
+        _PrimAdded(primPath, inputSceneIndex->GetPrim(primPath).primType);
+    }
 }
 
 HdSceneIndexAdapterSceneDelegate::~HdSceneIndexAdapterSceneDelegate()
@@ -303,7 +313,7 @@ HdSceneIndexAdapterSceneDelegate::_PrimAdded(
                 _MarkRprimDirty(indexPath, allDirtyRprim);
         } else if (GetRenderIndex().IsSprimTypeSupported(primType)) {
             const TfTokenVector renderContexts =
-                GetRenderIndex().GetRenderDelegate()->GetMaterialRenderContexts();    
+                GetRenderIndex().GetRenderDelegate()->GetMaterialRenderContexts();
             HdDirtyBits allDirtySprim =
                 HdDirtyBitsTranslator::SprimLocatorSetToDirtyBits(
                     primType, allDirty, renderContexts);
@@ -340,6 +350,9 @@ HdSceneIndexAdapterSceneDelegate::PrimsAdded(
 {
     TRACE_FUNCTION();
 
+    TF_VERIFY(!GetRenderIndex().IsSyncAllInProgress(),
+        "Unsafe scene index invalidation detected during SyncAll()");
+
     // Drop per-thread scene index input prim cache
     _inputPrimCache.clear();
 
@@ -347,7 +360,12 @@ HdSceneIndexAdapterSceneDelegate::PrimsAdded(
         _PrimAdded(entry.primPath, entry.primType);
     }
     if (!entries.empty()) {
+        // Clear, rather than only flagging: these are raw pointers to
+        // delegates we do not own, and an entry left here can outlive the
+        // delegate it points at.
+        _sceneDelegates.clear();
         _sceneDelegatesBuilt = false;
+        _didAddOrRemovePrimsSinceLastSync = true;
     }
 }
 
@@ -357,6 +375,9 @@ HdSceneIndexAdapterSceneDelegate::PrimsRemoved(
     const RemovedPrimEntries &entries)
 {
     TRACE_FUNCTION();
+
+    TF_VERIFY(!GetRenderIndex().IsSyncAllInProgress(),
+        "Unsafe scene index invalidation detected during SyncAll()");
 
     // Drop per-thread scene index input prim cache
     _inputPrimCache.clear();
@@ -411,7 +432,12 @@ HdSceneIndexAdapterSceneDelegate::PrimsRemoved(
     }
 
     if (!entries.empty()) {
+        // Clear, rather than only flagging: these are raw pointers to
+        // delegates we do not own, and an entry left here can outlive the
+        // delegate it points at.
+        _sceneDelegates.clear();
         _sceneDelegatesBuilt = false;
+        _didAddOrRemovePrimsSinceLastSync = true;
     }
 }
 
@@ -421,6 +447,9 @@ HdSceneIndexAdapterSceneDelegate::PrimsDirtied(
     const DirtiedPrimEntries &entries)
 {
     TRACE_FUNCTION();
+
+    TF_VERIFY(!GetRenderIndex().IsSyncAllInProgress(),
+        "Unsafe scene index invalidation detected during SyncAll()");
 
     // Drop per-thread scene index input prim cache
     _inputPrimCache.clear();
@@ -454,7 +483,7 @@ HdSceneIndexAdapterSceneDelegate::PrimsDirtied(
             }
         } else if (GetRenderIndex().IsSprimTypeSupported(primType)) {
             const TfTokenVector renderContexts =
-                GetRenderIndex().GetRenderDelegate()->GetMaterialRenderContexts();    
+                GetRenderIndex().GetRenderDelegate()->GetMaterialRenderContexts();
             HdDirtyBits dirtyBits =
                 HdDirtyBitsTranslator::SprimLocatorSetToDirtyBits(
                         primType, entry.dirtyLocators, renderContexts);
@@ -491,10 +520,18 @@ HdSceneIndexAdapterSceneDelegate::PrimsDirtied(
             }
         }
 
-        if (entry.dirtyLocators.Intersects(
-                HdPrimvarsSchema::GetDefaultLocator())) {
-            std::atomic_store(&(it->second.primvarDescriptors),
-                std::shared_ptr<_PrimCacheEntry::PrimvarDescriptorsArray>());
+        for (HdDataSourceLocator const& loc : entry.dirtyLocators) {
+            if (loc.GetFirstElement() == HdPrimvarsSchemaTokens->primvars &&
+                loc.GetLastElement() != HdPrimvarSchemaTokens->primvarValue &&
+                loc.GetLastElement() !=
+                    HdPrimvarSchemaTokens->indexedPrimvarValue &&
+                loc.GetLastElement() != HdPrimvarSchemaTokens->indices) {
+                // If we've invalidated a primvar/primvars, and it's *not* just
+                // a value update, clear the cached primvar descriptors.
+                std::atomic_store(&(it->second.primvarDescriptors),
+                    std::shared_ptr<_PrimCacheEntry::PrimvarDescriptorsArray>());
+                break;
+            }
         }
 
         if (entry.dirtyLocators.Intersects(
@@ -643,50 +680,9 @@ HdSceneIndexAdapterSceneDelegate::GetMeshTopology(SdfPath const &id)
     TRACE_FUNCTION();
     HF_MALLOC_TAG_FUNCTION();
 
-    HdSceneIndexPrim prim = _GetInputPrim(id);
-
-    HdMeshSchema meshSchema = HdMeshSchema::GetFromParent(prim.dataSource);
-
-
-    HdMeshTopologySchema meshTopologySchema = meshSchema.GetTopology();
-    if (!meshTopologySchema.IsDefined()) {
-        return HdMeshTopology();
-    }
-
-    HdIntArrayDataSourceHandle faceVertexCountsDataSource =
-            meshTopologySchema.GetFaceVertexCounts();
-
-    HdIntArrayDataSourceHandle faceVertexIndicesDataSource =
-            meshTopologySchema.GetFaceVertexIndices();
-
-    if (!faceVertexCountsDataSource || !faceVertexIndicesDataSource) {
-        return HdMeshTopology();
-    }
-
-    TfToken scheme = PxOsdOpenSubdivTokens->none;
-    if (HdTokenDataSourceHandle schemeDs =
-            meshSchema.GetSubdivisionScheme()) {
-        scheme = schemeDs->GetTypedValue(0.0f);
-    }
-
-    VtIntArray holeIndices;
-    if (HdIntArrayDataSourceHandle holeDs =
-            meshTopologySchema.GetHoleIndices()) {
-        holeIndices = holeDs->GetTypedValue(0.0f);
-    }
-
-    TfToken orientation = PxOsdOpenSubdivTokens->rightHanded;
-    if (HdTokenDataSourceHandle orientDs =
-            meshTopologySchema.GetOrientation()) {
-        orientation = orientDs->GetTypedValue(0.0f);
-    }
-
     HdMeshTopology meshTopology(
-        scheme,
-        orientation,
-        faceVertexCountsDataSource->GetTypedValue(0.0f),
-        faceVertexIndicesDataSource->GetTypedValue(0.0f),
-        holeIndices);
+        HdMeshSchema::GetFromParent(
+            _GetInputPrim(id).dataSource));
 
     if (_geomSubsetParents.find(id) != _geomSubsetParents.end()) {
         const TfToken purpose =
@@ -748,7 +744,7 @@ HdSceneIndexAdapterSceneDelegate::GetExtent(SdfPath const &id)
 static
 bool
 _IsLegacyInstancer(const HdSceneIndexPrim &prim)
-{    
+{
     if (prim.primType != HdPrimTypeTokens->instancer) {
         return false;
     }
@@ -782,7 +778,7 @@ HdSceneIndexAdapterSceneDelegate::GetVisible(SdfPath const &id)
         // instancer by deleting all the prototype prims.
         return true;
     }
-    
+
     HdVisibilitySchema visibilitySchema =
         HdVisibilitySchema::GetFromParent(prim.dataSource);
     if (!visibilitySchema.IsDefined()) {
@@ -999,6 +995,31 @@ HdSceneIndexAdapterSceneDelegate::GetVolumeFieldDescriptors(
     }
 
     return result;
+}
+
+VtValue
+HdSceneIndexAdapterSceneDelegate::GetVolumeParamValue(
+        SdfPath const &id, TfToken const &paramName)
+{
+    TRACE_FUNCTION();
+
+    HdSceneIndexPrim prim = _GetInputPrim(id);
+    if (!prim.dataSource) {
+        return VtValue();
+    }
+
+    HdContainerDataSourceHandle volume =
+        HdContainerDataSource::Cast(
+            prim.dataSource->Get(HdVolumeSchemaTokens->volume));
+    if (volume) {
+        HdSampledDataSourceHandle valueDs = HdSampledDataSource::Cast(
+                volume->Get(paramName));
+        if (valueDs) {
+            return valueDs->GetValue(0);
+        }
+    }
+
+    return VtValue();
 }
 
 SdfPath
@@ -1648,11 +1669,30 @@ _GetRenderSettings(HdSceneIndexPrim prim, TfToken const &key)
         }
     }
 
-    if (key == HdRenderSettingsPrimTokens->shutterInterval) {
-        if (HdVec2dDataSourceHandle shutterIntervalDS =
-                rsSchema.GetShutterInterval()) {
+    if (key == HdRenderSettingsPrimTokens->unionedSamplingInterval) {
+        if (HdVec2dDataSourceHandle unionedSamplingIntervalDS =
+            rsSchema.GetUnionedSamplingInterval()) {
+            return VtValue(unionedSamplingIntervalDS->GetTypedValue(0.f));
+        }
+    }
 
-            return VtValue(shutterIntervalDS->GetTypedValue(0));
+    if (key == HdRenderSettingsPrimTokens->camera) {
+        if (HdPathDataSourceHandle cameraDS = rsSchema.GetCamera()) {
+            return VtValue(cameraDS->GetTypedValue(0.f));
+        }
+    }
+
+    if (key == HdRenderSettingsPrimTokens->disableDepthOfField) {
+        if (HdBoolDataSourceHandle disableDepthOfFieldDS =
+            rsSchema.GetDisableDepthOfField()) {
+            return VtValue(disableDepthOfFieldDS->GetTypedValue(0.f));
+        }
+    }
+
+    if (key == HdRenderSettingsPrimTokens->disableMotionBlur) {
+        if (HdBoolDataSourceHandle disableMotionBlurDS =
+            rsSchema.GetDisableMotionBlur()) {
+            return VtValue(disableMotionBlurDS->GetTypedValue(0.f));
         }
     }
 
@@ -1810,44 +1850,60 @@ HdSceneIndexAdapterSceneDelegate::_ComputePrimvarDescriptors(
                 continue;
             }
 
-            HdTokenDataSourceHandle interpolationDataSource =
-                primvar.GetInterpolation();
+            HdPrimvarDescriptor desc =
+                HdPrimvarDescriptorFromSchema(name, primvar);
 
-            if (!interpolationDataSource) {
-                TF_WARN("HdSceneIndexAdapterSceneDelegate: Skipping primvar "
-                        "'%s' due to missing interpolation data source",
-                        name.GetText());
-                continue;
-            }
-
-            TfToken interpolationToken =
-                interpolationDataSource->GetTypedValue(0.0f);
-            HdInterpolation interpolation =
-                Hd_InterpolationAsEnum(interpolationToken);
-
-            if (interpolation >= HdInterpolationCount) {
+            if (desc.interpolation >= HdInterpolationCount) {
                 TF_WARN("HdSceneIndexAdapterSceneDelegate: Skipping primvar "
                         "'%s' due to invalid interpolation value %i",
-                        name.GetText(), interpolation);
+                        name.GetText(), desc.interpolation);
                 continue;
             }
 
-            TfToken roleToken;
-            if (HdTokenDataSourceHandle roleDataSource =
-                    primvar.GetRole()) {
-                roleToken = roleDataSource->GetTypedValue(0.0f);
-            }
-
-            bool indexed = primvar.IsIndexed();
-
-            descriptors[interpolation].push_back(
-                {name, interpolation, roleToken, indexed});
+            descriptors[desc.interpolation].push_back(desc);
         }
     }
 
     return std::make_shared<_PrimCacheEntry::PrimvarDescriptorsArray>(
             std::move(descriptors));
 }
+
+HdPrimvarDescriptor
+HdPrimvarDescriptorFromSchema(TfToken const& name, HdPrimvarSchema primvar)
+{
+    HdPrimvarDescriptor desc;
+
+    desc.name = name;
+
+    // interpolation
+    HdTokenDataSourceHandle interpolationDataSource =
+        primvar.GetInterpolation();
+    if (!interpolationDataSource) {
+        // Using "Count" as invalid here...
+        desc.interpolation = HdInterpolationCount;
+        return desc;
+    }
+    TfToken interpolationToken =
+        interpolationDataSource->GetTypedValue(0.0f);
+    desc.interpolation =
+        Hd_InterpolationAsEnum(interpolationToken);
+
+    // role
+    if (HdTokenDataSourceHandle roleDataSource = primvar.GetRole()) {
+        desc.role = roleDataSource->GetTypedValue(0.0f);
+    }
+
+    // elementSize
+    if (HdIntDataSourceHandle elementSizeDs = primvar.GetElementSize()) {
+        desc.elementSize = elementSizeDs->GetTypedValue(0.0f);
+    }
+
+    // indexed
+    desc.indexed = primvar.IsIndexed();
+
+    return desc;
+}
+
 
 HdExtComputationPrimvarDescriptorVector
 HdSceneIndexAdapterSceneDelegate::GetExtComputationPrimvarDescriptors(
@@ -1906,54 +1962,64 @@ HdSceneIndexAdapterSceneDelegate::_ComputeExtCmpPrimvarDescriptors(
                 continue;
             }
 
-            HdTokenDataSourceHandle interpolationDataSource =
-                primvar.GetInterpolation();
-            if (!interpolationDataSource) {
+            HdExtComputationPrimvarDescriptor desc =
+                HdExtComputationPrimvarDescriptorFromSchema(name, primvar);
+
+            if (desc.interpolation >= HdInterpolationCount) {
                 continue;
             }
 
-            TfToken interpolationToken =
-                interpolationDataSource->GetTypedValue(0.0f);
-            HdInterpolation interpolation =
-                Hd_InterpolationAsEnum(interpolationToken);
-
-            if (interpolation >= HdInterpolationCount) {
-                continue;
-            }
-
-            TfToken roleToken;
-            if (HdTokenDataSourceHandle roleDataSource =
-                    primvar.GetRole()) {
-                roleToken = roleDataSource->GetTypedValue(0.0f);
-            }
-
-            SdfPath sourceComputation;
-            if (HdPathDataSourceHandle sourceComputationDs =
-                    primvar.GetSourceComputation()) {
-                sourceComputation = sourceComputationDs->GetTypedValue(0.0f);
-            }
-
-            TfToken sourceComputationOutputName;
-            if (HdTokenDataSourceHandle sourceComputationOutputDs =
-                    primvar.GetSourceComputationOutputName()) {
-                sourceComputationOutputName =
-                    sourceComputationOutputDs->GetTypedValue(0.0f);
-            }
-
-            HdTupleType valueType;
-            if (HdTupleTypeDataSourceHandle valueTypeDs =
-                    primvar.GetValueType()) {
-                valueType = valueTypeDs->GetTypedValue(0.0f);
-            }
-
-            descriptors[interpolation].push_back(
-                    {name, interpolation, roleToken, sourceComputation,
-                     sourceComputationOutputName, valueType});
+            descriptors[desc.interpolation].push_back(desc);
         }
     }
 
     return std::make_shared<_PrimCacheEntry::ExtCmpPrimvarDescriptorsArray>(
             std::move(descriptors));
+}
+
+HdExtComputationPrimvarDescriptor
+HdExtComputationPrimvarDescriptorFromSchema(TfToken const& name,
+        HdExtComputationPrimvarSchema primvar)
+{
+    HdExtComputationPrimvarDescriptor desc;
+
+    desc.name = name;
+
+    HdTokenDataSourceHandle interpolationDataSource =
+        primvar.GetInterpolation();
+    if (!interpolationDataSource) {
+        // Using "Count" as invalid here...
+        desc.interpolation = HdInterpolationCount;
+        return desc;
+    }
+
+    TfToken interpolationToken =
+        interpolationDataSource->GetTypedValue(0.0f);
+    desc.interpolation =
+        Hd_InterpolationAsEnum(interpolationToken);
+
+    if (HdTokenDataSourceHandle roleDataSource =
+            primvar.GetRole()) {
+        desc.role = roleDataSource->GetTypedValue(0.0f);
+    }
+
+    if (HdPathDataSourceHandle sourceComputationDs =
+            primvar.GetSourceComputation()) {
+        desc.sourceComputationId = sourceComputationDs->GetTypedValue(0.0f);
+    }
+
+    if (HdTokenDataSourceHandle sourceComputationOutputDs =
+            primvar.GetSourceComputationOutputName()) {
+        desc.sourceComputationOutputName =
+            sourceComputationOutputDs->GetTypedValue(0.0f);
+    }
+
+    if (HdTupleTypeDataSourceHandle valueTypeDs =
+            primvar.GetValueType()) {
+        desc.valueType = valueTypeDs->GetTypedValue(0.0f);
+    }
+
+    return desc;
 }
 
 VtValue
@@ -2049,6 +2115,21 @@ HdSceneIndexAdapterSceneDelegate::Get(SdfPath const &id, TfToken const &key)
     if (prim.primType == HdPrimTypeTokens->displayFilter) {
         if (key == HdDisplayFilterSchemaTokens->resource) {
             return _GetRenderTerminalResource<HdDisplayFilterSchema>(prim);
+        }
+        return VtValue();
+    }
+
+    // energyFilter use of Get().
+    if (prim.primType == HdPrimTypeTokens->energyFilter) {
+        if (key == HdEnergyFilterSchemaTokens->resource) {
+            return _GetRenderTerminalResource<HdEnergyFilterSchema>(prim);
+        }
+        // enabled, lpe, order are stored as flat attributes in the container.
+        if (prim.dataSource) {
+            if (const HdSampledDataSourceHandle ds =
+                    HdSampledDataSource::Cast(prim.dataSource->Get(key))) {
+                return ds->GetValue(0.0f);
+            }
         }
         return VtValue();
     }
@@ -2171,10 +2252,10 @@ HdSceneIndexAdapterSceneDelegate::Get(SdfPath const &id, TfToken const &key)
                     if (nodeTypeDS) {
                         hdNode2.nodeTypeId = nodeTypeDS->GetTypedValue(0);
                     }
-                
+
                     hdNode2.parameters = _GetHdParamsFromDataSource(
                         resource.GetParameters());
-                
+
                     return VtValue(hdNode2);
                 }
             }
@@ -2897,7 +2978,7 @@ HdSceneIndexAdapterSceneDelegate::GetTaskRenderTags(SdfPath const &taskId)
     return ds->GetTypedValue(0.0f);
 }
 
-void 
+void
 HdSceneIndexAdapterSceneDelegate::Sync(HdSyncRequestVector* request)
 {
     TRACE_FUNCTION();
@@ -2906,9 +2987,6 @@ HdSceneIndexAdapterSceneDelegate::Sync(HdSyncRequestVector* request)
     if (!request || request->IDs.size() == 0) {
         return;
     }
-
-    // Drop per-thread scene index input prim cache
-    _inputPrimCache.clear();
 
     if (!_sceneDelegatesBuilt) {
         tbb::concurrent_unordered_set<HdSceneDelegate*> sds;
@@ -2943,18 +3021,33 @@ HdSceneIndexAdapterSceneDelegate::Sync(HdSyncRequestVector* request)
 void
 HdSceneIndexAdapterSceneDelegate::PostSyncCleanup()
 {
-    if (!_sceneDelegatesBuilt) {
-        return;
-    }
-
-    for (auto sd : _sceneDelegates) {
-        if (TF_VERIFY(sd != nullptr)) {
-            sd->PostSyncCleanup();
+    // Only valid while _sceneDelegatesBuilt: these are raw pointers to
+    // delegates we do not own, and unlike Sync() we must not rebuild here.
+    if (_sceneDelegatesBuilt) {
+        for (auto sd : _sceneDelegates) {
+            if (TF_VERIFY(sd != nullptr)) {
+                sd->PostSyncCleanup();
+            }
         }
     }
 
-    // Drop per-thread scene index input prim cache
-    _inputPrimCache.clear();
+    // Cache eviction strategy:
+    //
+    // If prims were added or removed since the last sync, send a
+    // "dropCaches" system message.  This allows scene indexes to
+    // reclaim storage associated with internal caches supporting
+    // efficient scene population.  If no prims were addded or removed,
+    // leave caches in place in case they are supporting interactive
+    // edit loops (PrimsDirtied).
+    //
+    // This caching strategy may continue to evolve in the future.
+    if (_didAddOrRemovePrimsSinceLastSync) {
+        if (_inputSceneIndex) {
+            _inputSceneIndex->SystemMessage(
+                HdSystemMessageTokens->dropCaches, nullptr);
+        }
+        _didAddOrRemovePrimsSinceLastSync = false;
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -3083,6 +3176,25 @@ HdSceneIndexAdapterSceneDelegate::GetCullStyle(SdfPath const &id)
     }
 
     return result;
+}
+
+int32_t
+HdSceneIndexAdapterSceneDelegate::GetPrimId(SdfPath const &id)
+{
+    TRACE_FUNCTION();
+
+    const HdSceneIndexPrim prim = _GetInputPrim(id);
+    
+    HdPrimIdDataSourceHandle const ds =
+        HdPrimIdSchema::GetFromParent(prim.dataSource)
+            .GetPrimId();
+    if (!ds) {
+        TF_WARN(
+            "No prim id for prim <%s> of type '%s' from terminal scene index.",
+            id.GetText(), prim.primType.GetText());
+        return -1;
+    }
+    return static_cast<int32_t>(ds->GetTypedValue(0.0f));
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

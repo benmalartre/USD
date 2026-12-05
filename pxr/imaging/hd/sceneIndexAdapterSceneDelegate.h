@@ -13,7 +13,25 @@
 #include <thread>
 #include <tbb/concurrent_unordered_map.h>
 
+#include "pxr/imaging/hd/extComputationPrimvarSchema.h"
+#include "pxr/imaging/hd/primvarSchema.h"
+
 PXR_NAMESPACE_OPEN_SCOPE
+
+/// Convert an ext computation primvar descriptor from Hydra 2 to Hydra 1
+/// representation...
+HD_API
+HdExtComputationPrimvarDescriptor
+HdExtComputationPrimvarDescriptorFromSchema(
+    TfToken const& name,
+    HdExtComputationPrimvarSchema primvar);
+
+/// Convert a primvar descriptor from Hydra 2 to Hydra 1 representation...
+HD_API
+HdPrimvarDescriptor
+HdPrimvarDescriptorFromSchema(
+    TfToken const& name,
+    HdPrimvarSchema primvar);
 
 /// \class HdSceneIndexAdapterSceneDelegate
 ///
@@ -72,6 +90,8 @@ public:
     VtArray<TfToken> GetCategories(SdfPath const &id) override;
     HdVolumeFieldDescriptorVector GetVolumeFieldDescriptors(
             SdfPath const &volumeId) override;
+    VtValue GetVolumeParamValue(SdfPath const &id,
+        TfToken const &paramName) override;
 
     // ------------------------------------------------------------------------
     // Transform API
@@ -193,6 +213,8 @@ public:
                               HdExtComputationContext *context) override;
 
     TfTokenVector GetTaskRenderTags(SdfPath const &taskId) override;
+
+    int32_t GetPrimId(SdfPath const &id) override;
     
     void Sync(HdSyncRequestVector* request) override;
     void PostSyncCleanup() override;
@@ -262,6 +284,7 @@ private:
         _ComputeExtCmpPrimvarDescriptors(
             const HdContainerDataSourceHandle &primDataSource);
 
+    bool _didAddOrRemovePrimsSinceLastSync;
     bool _sceneDelegatesBuilt;
     std::vector<HdSceneDelegate*> _sceneDelegates;
 

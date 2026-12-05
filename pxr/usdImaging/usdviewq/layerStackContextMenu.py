@@ -8,9 +8,9 @@ from __future__ import print_function
 
 from .qt import QtCore, QtGui, QtWidgets
 from .usdviewContextMenuItem import UsdviewContextMenuItem
-import os, subprocess, sys
+import os
 from pxr import Ar
-from pxr.UsdUtils.toolPaths import FindUsdBinary
+from .common import SpawnUsdTool
 
 #
 # Specialized context menu for running commands in the layer stack view.
@@ -92,16 +92,7 @@ class OpenLayerMenuItem(LayerStackContextMenuItem):
         
         layerName += ".tmp"
 
-        usdeditExe = FindUsdBinary('usdedit')
-        if not usdeditExe:
-            print("Warning: Could not find 'usdedit', expected it to be in PATH.")
-            return
-
-        print("Opening file: %s" % layerPath)
-
-        command =  [usdeditExe,'-n',layerPath,'-p',layerName]
-
-        subprocess.Popen(command, close_fds=True)
+        SpawnUsdTool('usdedit', [layerPath], options=['-n', '-p', layerName])
 
 #
 # Opens the layer using usdview.
@@ -123,8 +114,7 @@ class UsdviewLayerMenuItem(LayerStackContextMenuItem):
         if not layerPath:
             return
 
-        print("Spawning usdview %s" % layerPath)
-        os.system("usdview %s &" % layerPath)
+        SpawnUsdTool('usdview', [layerPath])
 
 #
 # Copy the layer path to clipboard
@@ -142,8 +132,8 @@ class CopyLayerPathMenuItem(LayerStackContextMenuItem):
             return
 
         cb = QtWidgets.QApplication.clipboard()
-        cb.setText(layerPath, QtGui.QClipboard.Selection )
-        cb.setText(layerPath, QtGui.QClipboard.Clipboard )
+        cb.setText(layerPath, QtGui.QClipboard.Mode.Selection )
+        cb.setText(layerPath, QtGui.QClipboard.Mode.Clipboard )
 
 #
 # Copy the layer identifier to clipboard
@@ -161,8 +151,8 @@ class CopyLayerIdentifierMenuItem(LayerStackContextMenuItem):
             return
 
         cb = QtWidgets.QApplication.clipboard()
-        cb.setText(identifier, QtGui.QClipboard.Selection )
-        cb.setText(identifier, QtGui.QClipboard.Clipboard )
+        cb.setText(identifier, QtGui.QClipboard.Mode.Selection )
+        cb.setText(identifier, QtGui.QClipboard.Mode.Clipboard )
 
 #
 # Copy the prim path to clipboard, if there is one
@@ -181,8 +171,8 @@ class CopyPathMenuItem(LayerStackContextMenuItem):
 
         path = str(path)
         cb = QtWidgets.QApplication.clipboard()
-        cb.setText(path, QtGui.QClipboard.Selection )
-        cb.setText(path, QtGui.QClipboard.Clipboard )
+        cb.setText(path, QtGui.QClipboard.Mode.Selection )
+        cb.setText(path, QtGui.QClipboard.Mode.Clipboard )
 
     def IsEnabled(self):
         return hasattr(self._item, "path")

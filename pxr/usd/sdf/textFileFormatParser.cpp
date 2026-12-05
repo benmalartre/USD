@@ -2383,32 +2383,23 @@ struct TextParserAction<KeywordSpline>
         const TfType valueType =
             SdfGetTypeForValueTypeName(
                 TfToken(context.values.valueTypeName));
-        if (valueType == TfType::Find<SdfTimeCode>()) {
-          // Special case for timecode-valued attributes: physically use double,
-          // but set the flag that causes layer offsets to be applied to values
-          // as well as times.
-          context.splineValid = true;
-          context.spline = TsSpline(TfType::Find<double>());
-          context.spline.SetTimeValued(true);
-        } else {
-            // Are splines valid for this value type?
-            context.splineValid = TsSpline::IsSupportedValueType(valueType);
-            if (context.splineValid) {
-                // Normal case.  Set up a spline to parse into.
-                context.spline = TsSpline(valueType);
-            }
-            else {
-                std::string errorMessage = "Unsupported spline value type " + 
-                        valueType.GetTypeName() + "for context value: " + 
-                        context.values.valueTypeName 
-                    + "and attribute time name: " + context.attributeTypeName;
-                Sdf_TextFileFormatParser_Err(
-                    context,
-                    in.input(),
-                    in.position(),
-                    errorMessage);
-                throw PEGTL_NS::parse_error(errorMessage, in);
-            }
+        // Are splines valid for this value type?
+        context.splineValid = TsSpline::IsSupportedValueType(valueType);
+        if (context.splineValid) {
+            // Normal case.  Set up a spline to parse into.
+            context.spline = TsSpline(valueType);
+        }
+        else {
+            std::string errorMessage = "Unsupported spline value type " + 
+                    valueType.GetTypeName() + "for context value: " + 
+                    context.values.valueTypeName 
+                + "and attribute time name: " + context.attributeTypeName;
+            Sdf_TextFileFormatParser_Err(
+                context,
+                in.input(),
+                in.position(),
+                errorMessage);
+            throw PEGTL_NS::parse_error(errorMessage, in);
         }
         context.splineKnotMap.clear();
         _PushContext(context, 
@@ -2671,6 +2662,11 @@ struct TextParserAction<SplineLoopItem>
                 errorMessage);
             throw PEGTL_NS::parse_error(errorMessage, in);
         }
+
+        // Do not generate compiler warnings for the deprecated inner looping
+        // methods
+        ARCH_PRAGMA_PUSH
+        ARCH_PRAGMA_DEPRECATED
         TsLoopParams lp;
         lp.protoStart = context.splineLoopItem[0];
         lp.protoEnd = context.splineLoopItem[1];
@@ -2679,8 +2675,77 @@ struct TextParserAction<SplineLoopItem>
         lp.valueOffset = context.splineLoopItem[4];
         context.spline.SetInnerLoopParams(lp);
         context.splineLoopItem = {};
+        ARCH_PRAGMA_POP
     }
 };
+
+template <>
+struct TextParserAction<SplineExtrapLoopWithoutBoundary>
+{
+    template <class Input>
+    static void apply(const Input& in, Sdf_TextParserContext& context)
+    {
+        if (context.parsingContext.back() == 
+            Sdf_TextParserCurrentParsingContext::SplineKeywordRepeat)
+        {
+            context.splineExtrap = TsExtrapolation(TsExtrapLoopRepeat);
+            // Pop SplineKeywordRepeat context
+            _PopContext(context);
+
+        } else if (context.parsingContext.back() == 
+            Sdf_TextParserCurrentParsingContext::SplineKeywordReset)
+        {
+            context.splineExtrap = TsExtrapolation(TsExtrapLoopReset);
+            // Pop SplineKeywordReset context
+            _PopContext(context);
+
+        } else if (context.parsingContext.back() == 
+            Sdf_TextParserCurrentParsingContext::SplineKeywordOscillate)
+        {
+            context.splineExtrap = TsExtrapolation(TsExtrapLoopOscillate);
+            // Pop SplineKeywordReset context
+            _PopContext(context); // Pop context SplineKeywordOscillate
+        }
+    }
+};
+
+template <>
+struct TextParserAction<LoopBoundaryTime>
+{
+    template <class Input>
+    static void apply(const Input& in, Sdf_TextParserContext& context)
+    {
+        // Set the extrap looping mode
+        bool loopingExtrap = false;
+        if (context.parsingContext.back() ==
+            Sdf_TextParserCurrentParsingContext::SplineKeywordRepeat)
+        {
+            context.splineExtrap.mode = TsExtrapLoopRepeat;
+            loopingExtrap = true;
+        } else if (context.parsingContext.back() ==
+            Sdf_TextParserCurrentParsingContext::SplineKeywordReset)
+        {
+            context.splineExtrap.mode = TsExtrapLoopReset;
+            loopingExtrap = true;
+        } else if (context.parsingContext.back() ==
+            Sdf_TextParserCurrentParsingContext::SplineKeywordOscillate)
+        {
+            context.splineExtrap.mode = TsExtrapLoopOscillate;
+            loopingExtrap = true;
+        }
+
+        // Process and set the loopBoundaryTime
+        if (loopingExtrap) {
+            const std::pair<bool, Sdf_ParserHelpers::Value> result =
+                _HelperGetNumericValueFromString(in, context);
+            context.splineExtrap.loopBoundaryTime =
+                result.second.Get<double>();
+            
+            _PopContext(context);
+        }
+    }
+};
+
 
 template <>
 struct TextParserAction<KeywordRepeat>
@@ -2691,9 +2756,12 @@ struct TextParserAction<KeywordRepeat>
         if (context.parsingContext.back() == 
             Sdf_TextParserCurrentParsingContext::SplineKeywordLoop)
         {
-            context.splineExtrap = TsExtrapolation(TsExtrapLoopRepeat);
             // Pop the SplineKeywordLoop context
             _PopContext(context);
+
+            // Push the SplineKeywordRepeat context
+            _PushContext(context,
+                Sdf_TextParserCurrentParsingContext::SplineKeywordRepeat);
         }
     }
 };
@@ -2707,9 +2775,12 @@ struct TextParserAction<KeywordReset>
         if (context.parsingContext.back() == 
             Sdf_TextParserCurrentParsingContext::SplineKeywordLoop)
         {
-            context.splineExtrap = TsExtrapolation(TsExtrapLoopReset);
             // Pop the SplineKeywordLoop context
             _PopContext(context);
+
+            // Push the SplineKeywordReset context
+            _PushContext(context,
+                Sdf_TextParserCurrentParsingContext::SplineKeywordReset);
         }
     }
 };
@@ -2723,9 +2794,12 @@ struct TextParserAction<KeywordOscillate>
         if (context.parsingContext.back() == 
             Sdf_TextParserCurrentParsingContext::SplineKeywordLoop)
         {
-            context.splineExtrap = TsExtrapolation(TsExtrapLoopOscillate);
             // Pop the SplineKeywordLoop context
             _PopContext(context);
+
+            // Push the SplineKeywordOscillate context
+            _PushContext(context,
+                Sdf_TextParserCurrentParsingContext::SplineKeywordOscillate);
         }
     }
 };
@@ -3657,25 +3731,12 @@ struct TextParserAction<RelocatesMapClose>
     template <class Input>
     static void apply(const Input& in, Sdf_TextParserContext& context)
     {
-        // are we in a prim or a layer context?
         // relocates metadata is top of the stack
         // below it would be metadata and then the
         // entity we want
         Sdf_TextParserCurrentParsingContext specContext =
                 context.parsingContext.rbegin()[2];
         if (specContext ==
-            Sdf_TextParserCurrentParsingContext::PrimSpec)
-        {
-            SdfRelocatesMap relocatesParsingMap(
-                std::make_move_iterator(context.relocatesParsing.begin()),
-                std::make_move_iterator(context.relocatesParsing.end()));
-            
-            context.data->Set(
-                context.path,
-                SdfFieldKeys->Relocates,
-                VtValue(relocatesParsingMap));
-        }
-        else if (specContext ==
             Sdf_TextParserCurrentParsingContext::LayerSpec)
         {
             context.data->Set(

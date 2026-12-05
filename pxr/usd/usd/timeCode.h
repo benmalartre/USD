@@ -9,6 +9,7 @@
 
 #include "pxr/pxr.h"
 #include "pxr/usd/usd/api.h"
+#include "pxr/usd/sdf/layerOffset.h"
 #include "pxr/usd/sdf/timeCode.h"
 #include "pxr/base/arch/hints.h"
 #include "pxr/base/tf/staticTokens.h"
@@ -71,12 +72,12 @@ TF_DECLARE_PUBLIC_TOKENS(UsdTimeCodeTokens, USD_API, USD_TIME_CODE_TOKENS);
 ///
 class UsdTimeCode {
 public:
-    /// Construct with optional time value.  Impilicitly convert from double.
+    /// Construct with optional time value.  Implicitly convert from double.
     constexpr UsdTimeCode(double t = 0.0) noexcept : _value(t) {}
 
-    /// Construct and implicitly cast from SdfTimeCode.
-    constexpr UsdTimeCode(const SdfTimeCode &sdfTimeCode) noexcept 
-        : _value(sdfTimeCode.GetValue()) {}
+    /// Construct and implicitly cast from GfTimeCode.
+    constexpr UsdTimeCode(const GfTimeCode &timeCode) noexcept 
+        : _value(timeCode.GetValue()) {}
 
     /// Produces a UsdTimeCode representing a pre-time at \p t.
     ///
@@ -85,9 +86,9 @@ public:
         return UsdTimeCode(t, /*isPreTime=*/true);
     }
 
-    /// Produces a UsdTimeCode representing a pre-time using SdfTimeCode \p 
+    /// Produces a UsdTimeCode representing a pre-time using GfTimeCode \p 
     /// timeCode.
-    static constexpr UsdTimeCode PreTime(const SdfTimeCode& timeCode) noexcept {
+    static constexpr UsdTimeCode PreTime(const GfTimeCode& timeCode) noexcept {
         return UsdTimeCode(timeCode.GetValue(), /*isPreTime=*/true);
     }
 
@@ -230,6 +231,12 @@ std::ostream& operator<<(std::ostream& os, const UsdTimeCode& time);
 USD_API
 std::istream& operator>>(std::istream& is, UsdTimeCode& time);
 
+/// Applies the given layer `offset` to the given UsdTimeCode, resulting in
+/// a scaled and offset UsdTimeCode.
+///
+/// This function is an identity function for default and earliest UsdTimeCodes.
+USD_API
+UsdTimeCode operator*(const SdfLayerOffset& offset, const UsdTimeCode& time);
 
 PXR_NAMESPACE_CLOSE_SCOPE
 

@@ -36,6 +36,7 @@
 #include <vector>
 #include <unordered_map>
 #include <memory>
+#include <optional>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -61,6 +62,11 @@ using HdTaskContext = std::unordered_map<TfToken,
                            TfToken::HashFunctor>;
 
 /// \class HdRenderIndex
+///
+/// The render index is part of the Hydra 1.0 API and is only used for
+/// emulation purposes so that HdSceneDelegate's and HdRenderDelegate's
+/// can be used with scene indices through the HdRenderIndexAdapterSceneIndex
+/// and HdRenderDelegateAdapterRenderer.
 ///
 /// The Hydra render index is a flattened representation of the client scene 
 /// graph, which may be composed of several self-contained scene graphs, each of
@@ -106,6 +112,10 @@ class HdRenderIndex final
 public:
     typedef std::vector<HdDrawItem const*> HdDrawItemPtrVector;
 
+    ///
+    /// \deprecated In Hydra 2.0, applications create scene indices feeding
+    /// into HdRenderer.
+    ///
     /// Create a render index with the given render delegate.
     /// Returns null if renderDelegate is null.
     /// The render delegate and render tasks may require access to a renderer's
@@ -141,10 +151,21 @@ public:
     ///   HdRenderIndex::New(_renderDelegate, {_hgiDriver})
     ///
     HD_API
-    static HdRenderIndex *New(
+    static HdRenderIndex *NewForBackendEmulation(
         HdRenderDelegate *renderDelegate,
         HdDriverVector const& drivers,
         HdSceneIndexBaseRefPtr const &terminalSceneIndex);
+
+    /// Create a render index for "front-end" emulation. That is,
+    /// the render index can be populated from an HdSceneDelegate and
+    /// populates the returned emulation scene index.
+    ///
+    /// The HdRenderDelegate is not populated. It is just used by the
+    /// HdSceneDelegate for queries such as
+    /// HdRenderDelegate::GetMaterialBindingPurpose().
+    ///
+    static HdRenderIndex *
+    NewForFrontendEmulation(HdRenderDelegate *nullRenderDelegate);
 
     HD_API
     ~HdRenderIndex();
@@ -183,6 +204,9 @@ public:
     /// This is the first phase in Hydra's execution. See HdEngine::Execute
     HD_API
     void SyncAll(HdTaskSharedPtrVector *tasks, HdTaskContext *taskContext);
+
+    /// Returns true while a thread is invoking SyncAll().
+    HD_API bool IsSyncAllInProgress() const;
 
     // ---------------------------------------------------------------------- //
     /// \name Execution
@@ -236,6 +260,10 @@ public:
 
     /// Query function to return the id's of the scene delegate and instancer
     /// associated with the Rprim at the given path.
+    ///
+    /// \deprecated. Query terminal scene index for prim and extract instancer
+    /// from HdInstancedBySchema instead.
+    ///
     HD_API
     bool GetSceneDelegateAndInstancerIds(SdfPath const &id,
                                          SdfPath* sceneDelegateId,
@@ -397,6 +425,9 @@ public:
     HD_API
     HdSceneIndexBaseRefPtr GetTerminalSceneIndex() const;
 
+    HD_API
+    HdSceneIndexBaseRefPtr GetEmulationSceneIndex() const;
+    
     // ---------------------------------------------------------------------- //
     /// \name Render Delegate
     // ---------------------------------------------------------------------- //
@@ -415,12 +446,6 @@ public:
     /// delegate.
     HD_API
     HdResourceRegistrySharedPtr GetResourceRegistry() const;
-
-    /// Returns true if scene index features are available
-    /// This is true by default but can be controlled via an
-    /// HD_ENABLE_SCENE_INDEX_EMULATION environment variable.
-    HD_API
-    static bool IsSceneIndexEmulationEnabled();
 
     /// An application or legacy scene delegate may prefer for the scene 
     /// index observer notices generated from its prim insertions, removals, or
@@ -467,8 +492,9 @@ private:
         HdDriverVector const& drivers,
         const std::string &instanceName,
         const std::string &appName,
-        HdSceneIndexBaseRefPtr const &terminalSceneIndex);
-    
+        HdSceneIndexBaseRefPtr const &terminalSceneIndex = nullptr,
+        bool createFrontendEmulationOnly = false);
+
     // ---------------------------------------------------------------------- //
     // Private Helper methods 
     // ---------------------------------------------------------------------- //
@@ -580,7 +606,10 @@ private:
     _RprimMap _rprimMap;
     Hd_SortedIds _rprimIds;
 
-    _RprimPrimIDVector _rprimPrimIdMap;
+    // Prim id -> rprim path table. Only maintained (and non-empty optional)
+    // if the prim id is not coming from the given terminal scene index.
+    //
+    std::optional<_RprimPrimIDVector> _rprimPrimIdMap;
 
     _TaskMap _taskMap;
 
@@ -595,6 +624,7 @@ private:
     HdRenderDelegate *_renderDelegate;
     HdDriverVector _drivers;
 
+    HdSceneIndexBaseRefPtr _finalEmulationSceneIndex;
 
     std::string _instanceName;
 
@@ -603,6 +633,9 @@ private:
     // ---------------------------------------------------------------------- //
     HdRprimCollectionVector _collectionsToSync;
     HdDirtyList _rprimDirtyList;
+
+    // Call depth to SyncAll().  Should only ever be 0 or 1.
+    std::atomic<int> _syncAllDepth;
 
     // ---------------------------------------------------------------------- //
 

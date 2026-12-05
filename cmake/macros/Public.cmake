@@ -229,6 +229,7 @@ function(pxr_library NAME)
         PYTHON_PRIVATE_HEADERS
         PYTHON_CPPFILES
         PYMODULE_CPPFILES
+        PYMODULE_DIRS
         PYMODULE_FILES
         PYSIDE_UI_FILES
     )
@@ -427,12 +428,15 @@ function(pxr_library NAME)
         LIB_INSTALL_PREFIX_RESULT libInstallPrefix
     )
 
-    if(PXR_ENABLE_PYTHON_SUPPORT AND (args_PYMODULE_CPPFILES OR args_PYMODULE_FILES OR args_PYSIDE_UI_FILES))
+    if(PXR_ENABLE_PYTHON_SUPPORT AND
+       (args_PYMODULE_CPPFILES OR args_PYMODULE_DIRS OR
+        args_PYMODULE_FILES OR args_PYSIDE_UI_FILES))
         list(APPEND pythonModuleIncludeDirs ${PYTHON_INCLUDE_DIRS})
 
         _pxr_python_module(
             ${NAME}
             WRAPPED_LIB_INSTALL_PREFIX "${libInstallPrefix}"
+            PYTHON_DIRS ${args_PYMODULE_DIRS}
             PYTHON_FILES ${args_PYMODULE_FILES}
             PYSIDE_UI_FILES ${args_PYSIDE_UI_FILES}
             CPPFILES ${args_PYMODULE_CPPFILES}
@@ -474,7 +478,7 @@ function(pxr_setup_python)
     string(REPLACE ";" ", " pyModulesStr "${converted}")
 
     # Install a pxr __init__.py with an appropriate __all__
-    _get_install_dir(lib/python/pxr installPrefix)
+    _get_install_dir(${PXR_PYTHON_INSTALL_DIR}/pxr installPrefix)
 
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated_modules_init.py"
          "__all__ = [${pyModulesStr}]\n")
@@ -540,7 +544,11 @@ function (pxr_create_test_module MODULE_NAME)
     endif()
 endfunction() # pxr_create_test_module
 
-function(pxr_build_test_shared_lib LIBRARY_NAME)
+# Builds a test-only shared library that does not provide public headers, and
+# therefore symbols must be loaded from the library by a plugin mechanism
+# (e.g. TfType). These plugins can provide a plugInfo.json file to register
+# their contents.
+function(pxr_build_test_plugin LIBRARY_NAME)
     if (NOT PXR_BUILD_TESTS)
         return()
     endif()
@@ -572,9 +580,10 @@ function(pxr_build_test_shared_lib LIBRARY_NAME)
     )
 
     # Find libraries under the install prefix, which has the core USD
-    # libraries.
+    # libraries. Also find test-only libraries under the install prefix.
     _pxr_init_rpath(rpath "tests/lib")
     _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/lib")
+    _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/tests/lib")
     _pxr_install_rpath(rpath ${LIBRARY_NAME})
 
     if (NOT bt_SOURCE_DIR)
@@ -621,7 +630,87 @@ function(pxr_build_test_shared_lib LIBRARY_NAME)
         ARCHIVE DESTINATION "tests/lib"
         RUNTIME DESTINATION "tests/lib"
     )
-endfunction() # pxr_build_test_shared_lib
+endfunction() # pxr_build_test_plugin
+
+# Builds a test-only library that can be be directly linked to unit-test
+# executables. Those executables can consume public headers from the test-only
+# library.
+function(pxr_build_test_library LIBRARY_NAME)
+    set(multiValueArgs
+        LIBRARIES
+        CPPFILES
+        PUBLIC_HEADERS
+        PRIVATE_HEADERS
+        PUBLIC_CLASSES
+        PRIVATE_CLASSES)
+    cmake_parse_arguments(args
+        "${options}"
+        "${oneValueArgs}"
+        "${multiValueArgs}"
+        ${ARGN}
+    )
+
+    # Get list of cpp files
+    set(cppFiles ${args_CPPFILES})
+    foreach(className IN LISTS args_PUBLIC_CLASSES args_PRIVATE_CLASSES)
+        list(APPEND cppFiles ${className}.cpp)
+    endforeach()
+
+    add_library(${LIBRARY_NAME}
+        SHARED
+        ${cppFiles}
+    )
+
+    _pxr_target_link_libraries(${LIBRARY_NAME}
+        ${args_LIBRARIES}
+    )
+
+    _get_folder("tests/lib" folder)
+    set_target_properties(${LIBRARY_NAME}
+        PROPERTIES 
+            FOLDER "${folder}"
+    )
+
+    # Add include paths available to all libraries.
+    target_include_directories(${LIBRARY_NAME}
+        PRIVATE
+            "${PROJECT_BINARY_DIR}/include"
+            "${PROJECT_BINARY_DIR}/${PXR_INSTALL_SUBDIR}/include"
+    )
+
+    # Copy all public and private headers to the build directory. This is also
+    # the case for core libraries. Clients linking to an installed tree should
+    # not find test-only headers, so the public headers are not installed.
+    set(headers ${args_PUBLIC_HEADERS} ${args_PRIVATE_HEADERS})
+    foreach(className IN LISTS args_PUBLIC_CLASSES args_PRIVATE_CLASSES)
+        list(APPEND headers ${className}.h)
+    endforeach()
+    _copy_headers(${LIBRARY_NAME}
+        FILES ${headers}
+        PREFIX ${PXR_PREFIX}
+    )
+
+    # Define macros for api.h
+    string(TOUPPER ${LIBRARY_NAME} uppercaseName)
+    target_compile_definitions(${LIBRARY_NAME}
+        PRIVATE ${uppercaseName}_EXPORTS=1
+    )
+
+    # Find libraries under the install prefix, which has the core USD
+    # libraries. Also find test-only libraries under the install prefix.
+    _pxr_init_rpath(rpath "tests/lib")
+    _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/lib")
+    _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/tests/lib")
+    _pxr_install_rpath(rpath ${LIBRARY_NAME})
+
+    # XXX -- We shouldn't have to install to run tests.
+    install(
+        TARGETS ${LIBRARY_NAME}
+        LIBRARY DESTINATION "tests/lib"
+        ARCHIVE DESTINATION "tests/lib"
+        RUNTIME DESTINATION "tests/lib"
+    )
+endfunction() # pxr_build_test_library
 
 function(pxr_build_test TEST_NAME)
     if (NOT PXR_BUILD_TESTS)
@@ -660,14 +749,25 @@ function(pxr_build_test TEST_NAME)
     )
 
     # Find libraries under the install prefix, which has the core USD
-    # libraries.
+    # libraries. Also find test-only libraries under the install prefix.
     _pxr_init_rpath(rpath "tests")
     _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/lib")
+    _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/tests/lib")
     _pxr_install_rpath(rpath ${TEST_NAME})
 
     # XXX -- We shouldn't have to install to run tests.
     if(EMSCRIPTEN)
         target_compile_options(${TEST_NAME} PRIVATE "SHELL:-s MAIN_MODULE=1")
+
+        # Note: Using NODEFS allows us to mount the temp test directory set 
+        # up by the test runner into the virtual filesystem.  This allows us
+        # to access test assets as well as persist any files created during
+        # test execution.  This is setup as a pre-run step by test.pre.js.
+        target_link_options(${TEST_NAME} PRIVATE 
+            "SHELL:-lnodefs.js"
+            "SHELL:-sFORCE_FILESYSTEM=1"
+            "SHELL:--pre-js '${PROJECT_SOURCE_DIR}/cmake/macros/test.pre.js'"
+        )
         install(
             FILES
             ${CMAKE_CURRENT_BINARY_DIR}/${TEST_NAME}.wasm
@@ -728,15 +828,8 @@ function(pxr_test_scripts)
 endfunction() # pxr_test_scripts
 
 function(pxr_install_test_dir)
-    if (NOT PXR_BUILD_TESTS)
-        return()
-    endif()
-
-    # If the package for this test does not have a target it must not be
-    # getting built, in which case we can skip building associated tests.
-    if (NOT TARGET ${PXR_PACKAGE})
-        return()
-    endif()
+    message(DEPRECATION "Please use the TESTENV parameter of pxr_register_test "
+                        "to specify test asset directories.")
 
     cmake_parse_arguments(bt
         "" 
@@ -745,10 +838,9 @@ function(pxr_install_test_dir)
         ${ARGN}
     )
 
-    # XXX -- We shouldn't have to install to run tests.
-    install(
-        DIRECTORY ${bt_SRC}/
-        DESTINATION tests/ctest/${bt_DEST}
+    _pxr_install_test_dir(
+        SRC ${bt_SRC}
+        DEST ${bt_DEST}
     )
 endfunction() # pxr_install_test_dir
 
@@ -773,8 +865,8 @@ function(pxr_register_test TEST_NAME)
             FILES_EXIST FILES_DONT_EXIST
             CLEAN_OUTPUT
             EXPECTED_RETURN_CODE
-            TESTENV
-            WARN WARN_PERCENT HARD_WARN FAIL FAIL_PERCENT HARD_FAIL)
+            TESTENV TESTENV_DEST
+            WARN WARN_PERCENT HARD_WARN FAIL FAIL_PERCENT HARD_FAIL LABELS)
     set(MULTI_VALUE_ARGS DIFF_COMPARE IMAGE_DIFF_COMPARE ENV PRE_PATH POST_PATH)
 
     cmake_parse_arguments(bt
@@ -810,12 +902,20 @@ function(pxr_register_test TEST_NAME)
     # e.g. by changing the environment, changing the expected return code, etc.
     set(testWrapperCmd ${PROJECT_SOURCE_DIR}/cmake/macros/testWrapper.py --verbose)
 
-    # For Emscripten we want to explicitly run the test with node.  The tests
-    # themselves are javascript files which contain a shebang, however if we are
-    # trying to run them on windows this will result in errors when trying to
-    # spawn the test process.
+    # For Emscripten we want to explicitly run the test with the emsdk provided
+    # node (this make sure we are using emscripten with compatible node and not
+    # use an outdated node available on the system). The test themselves are
+    # javascript files which contain a shebang, however if we are trying to run
+    # them on windows this will result in errors when trying to spawn the test
+    # process.
     if (EMSCRIPTEN)
-        set(testWrapperCmd ${testWrapperCmd} --test-runner node)
+        if (DEFINED ENV{EMSDK_NODE})
+            message(STATUS "Using EMSDK_NODE node for tests: $ENV{EMSDK_NODE}")
+            set(testWrapperCmd ${testWrapperCmd} --test-runner $ENV{EMSDK_NODE})
+        else()
+            message(STATUS "EMSDK_NODE not set, falling back to system provided node")
+            set(testWrapperCmd ${testWrapperCmd} --test-runner node)
+        endif()
     endif()
 
     if (bt_STDOUT_REDIRECT)
@@ -842,13 +942,34 @@ function(pxr_register_test TEST_NAME)
         set(testWrapperCmd ${testWrapperCmd} --post-command-stderr-redirect=${bt_POST_COMMAND_STDERR_REDIRECT})
     endif()
 
-    # Not all tests will have testenvs, but if they do let the wrapper know so
-    # it can copy the testenv contents into the run directory. By default,
-    # assume the testenv has the same name as the test but allow it to be
-    # overridden by specifying TESTENV.
+    # Determine test environment directory and set up any necessary
+    # directory copying during the install step. testenvDir is passed to the
+    # test wrapper so it can copy the testenv contents into the run directory.
     if (bt_TESTENV)
-        set(testenvDir ${CMAKE_INSTALL_PREFIX}/tests/ctest/${bt_TESTENV})
-    else()
+        if (bt_TESTENV_DEST)
+            # if a dest directory is specified, then we will assume that it
+            # will contain a folder with ${TEST_NAME} in its path which will
+            # be set as the testenvDir below. This is currently only used
+            # for a few specific tests and in general we prefer to use the
+            # automatic method below.
+            _pxr_install_test_dir(SRC ${bt_TESTENV} DEST ${bt_TESTENV_DEST})
+        else()
+            # when using the testenv without a specific destination set, we
+            # want to set the testenvDir to the folder name of the testenv dir
+            # we copied. This allows multiple tests to reference the same set
+            # of test files even though their test name will be different.
+            cmake_path(GET bt_TESTENV FILENAME testNameDir)
+            _pxr_install_test_dir(SRC ${bt_TESTENV} DEST ${testNameDir})
+            set(testenvDir ${CMAKE_INSTALL_PREFIX}/tests/ctest/${testNameDir})
+        endif()
+    endif()
+
+    # By default we will simply use the test name for the testenvDir. In
+    # the case that  no testenv is specified, this will point to a non
+    # existant folder and no copy will be executed. In the case where a
+    # destination was explicitly specified, the directory which matches
+    # the test name and its contents will be recursively copied.
+    if (NOT DEFINED testenvDir)
         set(testenvDir ${CMAKE_INSTALL_PREFIX}/tests/ctest/${TEST_NAME})
     endif()
 
@@ -862,6 +983,11 @@ function(pxr_register_test TEST_NAME)
 
     if (bt_IMAGE_DIFF_COMPARE)
         if (IMAGE_DIFF_TOOL)
+            get_filename_component(IMAGE_DIFF_TOOL_PATH ${IMAGE_DIFF_TOOL} DIRECTORY)
+        elseif(TARGET OpenImageIO::idiff)
+            set(IMAGE_DIFF_TOOL_PATH "$<TARGET_FILE_DIR:OpenImageIO::idiff>")
+        endif()
+        if (IMAGE_DIFF_TOOL_PATH)
             foreach (compareFile ${bt_IMAGE_DIFF_COMPARE})
                 set(testWrapperCmd ${testWrapperCmd} --image-diff-compare=${compareFile})
             endforeach ()
@@ -896,8 +1022,9 @@ function(pxr_register_test TEST_NAME)
 
             # Make sure to add the image diff tool to the PATH so
             # it can be easily found within the testWrapper
-            get_filename_component(IMAGE_DIFF_TOOL_PATH ${IMAGE_DIFF_TOOL} DIRECTORY)
             set(testWrapperCmd ${testWrapperCmd} --post-path=${IMAGE_DIFF_TOOL_PATH})
+        else()
+            message(WARN "idiff was not located. Image comparison will be skipped without failure.")
         endif()
     endif()
 
@@ -946,6 +1073,28 @@ function(pxr_register_test TEST_NAME)
     # TF_FATAL_VERIFY where desired.
     set(testWrapperCmd ${testWrapperCmd} --env-var=TF_FATAL_VERIFY=1)
 
+    # If building on Windows, the tests need to add directories containing DLLs
+    # to the PATH. This includes directories for core libraries, plugins, and
+    # test-only libraries. On non-Windows platforms, this is handled by the
+    # RPATH embedded in the test executable. Note this is a best-effort to add
+    # the appropriate DLL paths, but the user may still be responsible for
+    # modifying the PATH to find 3rd party DLLs from outside the tree.
+    if (WIN32)
+        set(testWrapperCmd ${testWrapperCmd}
+            "--pre-path=${CMAKE_INSTALL_PREFIX}/lib"
+            "--pre-path=${CMAKE_INSTALL_PREFIX}/plugin/usd"
+            "--pre-path=${CMAKE_INSTALL_PREFIX}/tests/lib")
+    endif()
+
+    # Allow env vars to be set via a global variable to make it easier
+    # to affect a set of tests (e.g., all tests in a library). Set
+    # this first to allow tests to override these env vars.
+    if (PXR_TEST_ENV_VARS)
+        foreach(env ${PXR_TEST_ENV_VARS})
+            set(testWrapperCmd ${testWrapperCmd} --env-var=${env})
+        endforeach()
+    endif()
+
     if (bt_ENV)
         foreach(env ${bt_ENV})
             set(testWrapperCmd ${testWrapperCmd} --env-var=${env})
@@ -983,7 +1132,11 @@ function(pxr_register_test TEST_NAME)
     # Ensure that Python imports the Python files built by this build.
     # On Windows convert backslash to slash and don't change semicolons
     # to colons.
-    set(_testPythonPath "${CMAKE_INSTALL_PREFIX}/lib/python;$ENV{PYTHONPATH}")
+    if(IS_ABSOLUTE "${PXR_PYTHON_INSTALL_DIR}")
+        set(_testPythonPath "${PXR_PYTHON_INSTALL_DIR};$ENV{PYTHONPATH}")
+    else()
+        set(_testPythonPath "${CMAKE_INSTALL_PREFIX}/${PXR_PYTHON_INSTALL_DIR};$ENV{PYTHONPATH}")
+    endif()
     if(WIN32)
         string(REGEX REPLACE "\\\\" "/" _testPythonPath "${_testPythonPath}")
     else()
@@ -1010,7 +1163,9 @@ function(pxr_register_test TEST_NAME)
     if (bt_RUN_SERIAL)
         set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
     endif()
-
+    if (bt_LABELS)
+        set_tests_properties(${TEST_NAME} PROPERTIES LABELS "${bt_LABELS}")
+    endif()
 endfunction() # pxr_register_test
 
 function(pxr_setup_plugins)
@@ -1048,6 +1203,17 @@ function(pxr_setup_plugins)
         DESTINATION plugin/usd
         RENAME "plugInfo.json"
     )
+
+    # For emscripten builds, we need to ensure that the top level plugInfo.json
+    # file is included in the resulting application bundle.  When installing,
+    # we are sure to reference the installed location of this file.
+    if (EMSCRIPTEN)
+        foreach(lib ${PXR_CORE_LIBS})
+          target_link_options(${lib} PUBLIC
+              "$<BUILD_INTERFACE:SHELL:--embed-file ${CMAKE_CURRENT_BINARY_DIR}/plugins_plugInfo.json@/usd/plugInfo.json>"
+              "$<INSTALL_INTERFACE:SHELL:--embed-file $<INSTALL_PREFIX>/lib/usd/plugInfo.json@/usd/plugInfo.json>")
+        endforeach()
+    endif()
 endfunction() # pxr_setup_plugins
 
 function(pxr_add_extra_plugins PLUGIN_AREAS)
@@ -1161,7 +1327,7 @@ function(pxr_toplevel_prologue)
                 ARCHIVE DESTINATION ${libInstallPrefix}
                 RUNTIME DESTINATION ${libInstallPrefix}
             )
-            if(WIN32)
+            if(WIN32 AND BUILD_SHARED_LIBS)
                 install(
                     FILES $<TARGET_PDB_FILE:usd_m>
                     DESTINATION ${libInstallPrefix}
@@ -1258,6 +1424,11 @@ function(pxr_toplevel_epilogue)
     # Setup the plugins in the top epilogue to ensure that everybody has had a
     # chance to update PXR_EXTRA_PLUGINS with their plugin paths.
     pxr_setup_plugins()
+
+    if (PXR_BUILD_APPLE_FRAMEWORK)
+        pxr_create_apple_framework()
+    endif ()
+
 endfunction() # pxr_toplevel_epilogue
 
 function(pxr_core_prologue)
@@ -1297,15 +1468,22 @@ endfunction() # pxr_tests_prologue
 
 function(pxr_build_python_documentation)
     set(BUILT_XML_DOCS "${PROJECT_BINARY_DIR}/docs/doxy_xml")
-    set(CONVERT_DOXYGEN_TO_PYTHON_DOCS_SCRIPT 
+    set(CONVERT_DOXYGEN_TO_PYTHON_DOCS_SCRIPT
        "${PROJECT_SOURCE_DIR}/docs/python/convertDoxygen.py")
-    set(INSTALL_PYTHON_PXR_ROOT "${CMAKE_INSTALL_PREFIX}/lib/python/pxr")
+
+    # Compute the absolute path to the Python bindings install directory.
+    if(IS_ABSOLUTE "${PXR_PYTHON_INSTALL_DIR}")
+        set(_pythonInstallDirAbs "${PXR_PYTHON_INSTALL_DIR}")
+    else()
+        set(_pythonInstallDirAbs "${CMAKE_INSTALL_PREFIX}/${PXR_PYTHON_INSTALL_DIR}")
+    endif()
+    set(INSTALL_PYTHON_PXR_ROOT "${_pythonInstallDirAbs}/pxr")
 
     # Get the list of pxr python modules and run a install command for each
     get_property(pxrPythonModules GLOBAL PROPERTY PXR_PYTHON_MODULES)
     # Create string of module names, joined with ","
     string(REPLACE ";" "," pxrPythonModulesStr "${pxrPythonModules}")
-    # Run convertDoxygen on the module list, setting PYTHONPATH 
+    # Run convertDoxygen on the module list, setting PYTHONPATH
     # to the install path for the USD Python modules
     if (WIN32)
         set(DLL_PATH_FLAG "--dllPath \"${CMAKE_INSTALL_PREFIX}/lib;${CMAKE_INSTALL_PREFIX}/bin;${CMAKE_INSTALL_PREFIX}/plugin/usd;${CMAKE_INSTALL_PREFIX}/share/usd/examples/plugin\"")
@@ -1319,7 +1497,7 @@ function(pxr_build_python_documentation)
             COMMAND ${PYTHON_EXECUTABLE} ${CONVERT_DOXYGEN_TO_PYTHON_DOCS_SCRIPT} \
                 --package pxr --module ${pxrPythonModulesStr} \
                 --inputIndex ${BUILT_XML_DOCS}/index.xml \
-                --pythonPath ${CMAKE_INSTALL_PREFIX}/lib/python \
+                --pythonPath ${_pythonInstallDirAbs} \
                 ${DLL_PATH_FLAG} \
                 --output ${INSTALL_PYTHON_PXR_ROOT})
         if (NOT \${convert_doxygen_return_code} EQUAL \"0\")

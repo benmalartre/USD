@@ -21,6 +21,7 @@ pxr_library(exec
         request.h
         types.h
         valueExtractorFunction.h
+        valueOverride.h
 
     PUBLIC_CLASSES
         builtinComputations
@@ -32,6 +33,7 @@ pxr_library(exec
         systemChangeProcessor
         systemDiagnostics
         typeRegistry
+        validationError
         valueKey
 
     PRIVATE_HEADERS
@@ -43,6 +45,7 @@ pxr_library(exec
     PRIVATE_CLASSES
         attributeInputNode
         builtinAttributeComputations
+        builtinComputationRegistry
         builtinObjectComputations
         builtinStageComputations
         callbackNode
@@ -54,10 +57,12 @@ pxr_library(exec
         compilerTaskSyncBase
         computationDefinition
         constantValueNode
+        cycleDetectingTask
         definitionRegistry
         inputRecompilationTask
         inputResolver
         inputResolvingCompilationTask
+        interruptState
         leafCompilationTask
         metadataInputNode
         nodeRecompilationInfo
@@ -68,7 +73,6 @@ pxr_library(exec
         pluginData
         privateBuiltinComputations
         program
-        registrationBarrier
         requestTracker
         runtime
         taskCycleDetector
@@ -93,7 +97,7 @@ pxr_library(exec
 
 # Build test plugins
 
-pxr_build_test_shared_lib(TestExecPluginComputation
+pxr_build_test_plugin(TestExecPluginComputation
     INSTALL_PREFIX ExecPlugins
     LIBRARIES
         tf
@@ -103,7 +107,7 @@ pxr_build_test_shared_lib(TestExecPluginComputation
         testenv/TestExecPluginComputation.cpp
 )
 
-pxr_build_test_shared_lib(TestExecConflictingPluginRegistration1
+pxr_build_test_plugin(TestExecConflictingPluginRegistration1
     INSTALL_PREFIX ExecPlugins
     LIBRARIES
         tf
@@ -113,7 +117,7 @@ pxr_build_test_shared_lib(TestExecConflictingPluginRegistration1
         testenv/TestExecConflictingPluginRegistration1.cpp
 )
 
-pxr_build_test_shared_lib(TestExecConflictingPluginRegistration2
+pxr_build_test_plugin(TestExecConflictingPluginRegistration2
     INSTALL_PREFIX ExecPlugins
     LIBRARIES
         tf
@@ -125,29 +129,26 @@ pxr_build_test_shared_lib(TestExecConflictingPluginRegistration2
 
 # Build tests
 
-pxr_build_test(testExecComputationRegistration
-    LIBRARIES
-        ef
-        esf
-        esfUsd
-        exec
-        plug
-        sdf
-        tf
-        usd
-    CPPFILES
-        testenv/testExecComputationRegistration.cpp
-)
-
 # Tests that rely on plugins aren't currently supported in static builds.
 if (BUILD_SHARED_LIBS)
-    pxr_install_test_dir(
-        SRC testenv/testExecComputationRegistration
-        DEST testExecComputationRegistration
+    pxr_build_test(testExecComputationRegistration
+        LIBRARIES
+            ef
+            esf
+            esfUsd
+            exec
+            execTest
+            plug
+            sdf
+            tf
+            usd
+        CPPFILES
+            testenv/testExecComputationRegistration.cpp
     )
 
     pxr_register_test(testExecComputationRegistration
         COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testExecComputationRegistration"
+        TESTENV testenv/testExecComputationRegistration
         EXPECTED_RETURN_CODE 0
     )
 endif()
@@ -166,13 +167,9 @@ pxr_build_test(testExecInputResolver
         testenv/testExecInputResolver.cpp
 )
 
-pxr_install_test_dir(
-    SRC testenv/testExecInputResolver
-    DEST testExecInputResolver
-)
-
 pxr_register_test(testExecInputResolver
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testExecInputResolver"
+    TESTENV testenv/testExecInputResolver
     EXPECTED_RETURN_CODE 0
 )
 

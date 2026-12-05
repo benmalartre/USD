@@ -44,6 +44,8 @@ TF_DEFINE_PRIVATE_TOKENS(
     _tokens,
     (texcoord)
     (geompropvalue)
+    (geomprop)
+    ((defaultInput, "default"))
     (filename)
     (ND_surface)
     (typeName)
@@ -83,12 +85,6 @@ _ComputeSearchPaths()
     for (auto path : searchPathStrings) {
         searchPaths.append(mx::FilePath(path));
     }
-#ifdef PXR_DCC_LOCATION_ENV_VAR
-    const std::string dccLocationEnvVar(PXR_DCC_LOCATION_ENV_VAR);
-    const std::string dccLocation = mx::getEnviron(dccLocationEnvVar);
-    searchPaths.append(mx::FilePath(dccLocation + PXR_MATERIALX_STDLIB_DIR));
-    searchPaths.append(mx::FilePath(dccLocation + PXR_MATERIALX_BASE_DIR));
-#endif
     return searchPaths;
 }
 
@@ -128,16 +124,13 @@ _GetMxNodeString(mx::NodeDefPtr const& mxNodeDef)
 std::string
 HdMtlxCreateNameFromPath(SdfPath const& path)
 {
-#ifdef PXR_DCC_LOCATION_ENV_VAR
-    std::string pathnm = path.GetText();
-    if(pathnm.size() > 3 &&
-       pathnm[0] == '/' && pathnm[1] == '_' && pathnm[2] == '_') {
-        pathnm[0] = 's'; // triple leading underscores aren't allowed in osl
+    std::string pathName = path.GetText();
+    pathName = TfStringReplace(pathName, "/", "_");
+    // Strip leading underscore from root
+    if (TfStringStartsWith(pathName, "_")) {
+        pathName = pathName.substr(1);
     }
-    return TfStringReplace( pathnm, "/", "_");
-#else
-    return path.GetName();
-#endif
+    return pathName;
 }
 
 // Convert the HdParameterValue to a string MaterialX can understand
@@ -219,6 +212,67 @@ _UsesTexcoordNode(mx::NodeDefPtr const& mxNodeDef)
         }
     }
     return false;
+}
+
+// Returns the geompropvalue/geompropvalueuniform node within the given
+// nodeDef's implementation nodegraph, or nullptr if the implementation is not
+// a nodegraph or contains no such node.
+static mx::NodePtr
+_GetWrappedGeompropValueNode(mx::NodeDefPtr const& mxNodeDef)
+{
+    if (!mxNodeDef) {
+        return nullptr;
+    }
+    mx::InterfaceElementPtr impl = mxNodeDef->getImplementation();
+    if (!impl || !impl->isA<mx::NodeGraph>()) {
+        return nullptr;
+    }
+    mx::NodeGraphPtr nodegraph = impl->asA<mx::NodeGraph>();
+    for (mx::NodePtr const& node : nodegraph->getNodes()) {
+        const std::string& category = node->getCategory();
+        if (category == "geompropvalue" ||
+            category == "geompropvalueuniform") {
+            return node;
+        }
+    }
+    return nullptr;
+}
+
+// Returns the name of the node input that the wrapped geompropvalue binds to
+// the given internal input via 'interfacename'. If there is no wrapper binding
+// (native geompropvalue nodes, or anything else), falls back to the internal
+// input name itself, which is the name native geompropvalue nodes use directly.
+static TfToken
+_GetPrimvarInputName(
+    mx::NodeDefPtr const& mxNodeDef,
+    TfToken const& geompropInputName)
+{
+    mx::NodePtr geompropNode = _GetWrappedGeompropValueNode(mxNodeDef);
+    if (geompropNode) {
+        mx::InputPtr input = geompropNode->getInput(geompropInputName.GetString());
+        if (input && !input->getInterfaceName().empty()) {
+            return TfToken(input->getInterfaceName());
+        }
+    }
+    return geompropInputName;
+}
+
+bool
+HdMtlxIsPrimvarReaderNodeDef(mx::NodeDefPtr const& mxNodeDef)
+{
+    return _GetWrappedGeompropValueNode(mxNodeDef) != nullptr;
+}
+
+TfToken
+HdMtlxGetPrimvarNameInputName(mx::NodeDefPtr const& mxNodeDef)
+{
+    return _GetPrimvarInputName(mxNodeDef, _tokens->geomprop);
+}
+
+TfToken
+HdMtlxGetPrimvarDefaultInputName(mx::NodeDefPtr const& mxNodeDef)
+{
+    return _GetPrimvarInputName(mxNodeDef, _tokens->defaultInput);
 }
 
 static std::string
@@ -452,8 +506,11 @@ _AddMaterialXNode(
     }
 
     // Primvar nodes:
-    // Save the node path so the primvarName can be declared in ShaderGen
-    if (mxNodeCategory == _tokens->geompropvalue) {
+    // Save the node path so the primvarName can be declared in ShaderGen.
+    // This covers native 'geompropvalue' nodes as well as nodes (such as
+    // UsdPrimvarReader) whose implementation wraps a geompropvalue node.
+    if (mxNodeCategory == _tokens->geompropvalue ||
+        HdMtlxIsPrimvarReaderNodeDef(mxNodeDef)) {
         mxHdData->hdPrimvarNodes.insert(hdNodePath);
     }
 
@@ -485,17 +542,24 @@ _AddNodeInput(
     // currNode needs to set the output type and the output name. 
     if (mxNextNode->isMultiOutputType()) {
         TfToken hdNextType = netInterface->GetNodeType(conn.upstreamNodeName);
-        mx::NodeDefPtr mxNextNodeDef = mxDoc->getNodeDef(hdNextType.GetString());
+        mx::NodeDefPtr mxNextNodeDef = HdMtlxGetNodeDef(hdNextType, mxDoc);
         if (!mxNextNodeDef) {
+            TF_WARN("Could not find nodedef for node of type '%s'\n", 
+                hdNextType.GetText());
             return mxInput;
         }
         // Add input with the connected ouptut type and set the output name 
         const mx::OutputPtr mxConnOutput = mxNextNodeDef->getOutput(
-                conn.upstreamOutputName.GetString());
+            conn.upstreamOutputName.GetString());
+        TF_DEBUG(HDMTLX_DOCUMENT).Msg(
+            "Adding input '%s' of type '%s' from multi output node <%s>\n", 
+            inputName.GetText(), mxConnOutput->getType().c_str(),
+            conn.upstreamNodeName.GetText());
         mxInput = mxCurrNode->addInput(inputName, mxConnOutput->getType());
         mxInput->setConnectedOutput(mxConnOutput);
     }
     else {
+        TF_DEBUG(HDMTLX_DOCUMENT).Msg("Adding input '%s'\n", inputName.GetText());
         mxInput = mxCurrNode->addInput(inputName, mxNextNode->getType());
     }
 
@@ -520,8 +584,10 @@ _AddNodeGraphOutput(
     // connected node and indicate the output name.
     if (mxNextNode->isMultiOutputType()) {
         TfToken hdNextType = netInterface->GetNodeType(conn.upstreamNodeName);
-        mx::NodeDefPtr mxNextNodeDef = mxDoc->getNodeDef(hdNextType.GetString());
+        mx::NodeDefPtr mxNextNodeDef = HdMtlxGetNodeDef(hdNextType, mxDoc);
         if (!mxNextNodeDef) {
+            TF_WARN("Could not find nodedef for node of type '%s'\n", 
+                hdNextType.GetText());
             return mxOutput;
         }
         // Add output with the connected Ouptut type and set the output name 
@@ -571,6 +637,11 @@ _GatherUpstreamNodes(
         return;
     }
 
+    TF_DEBUG(HDMTLX_DOCUMENT).Msg(
+        "Adding node <%s> of type '%s' to the nodegraph <%s>\n",
+        hdNodeName.GetText(), mxCurrNode->getNodeDefString().c_str(),
+        (*mxNodeGraph)->getName().c_str());
+
     // Continue traversing the upsteam connections to create the mxNodeGraph
     TfTokenVector hdConnectionNames =
         netInterface->GetNodeInputConnectionNames(hdNodeName);
@@ -592,6 +663,9 @@ _GatherUpstreamNodes(
             mx::InputPtr mxInput =
                 _AddNodeInput(netInterface, currConn, connName, mxDoc, 
                     mxCurrNode, mxNextNode);
+            TF_DEBUG(HDMTLX_DOCUMENT).Msg(
+                "Connecting node '%s' to input '%s'\n",
+                mxNextNode->getName().c_str(), mxInput->getName().c_str());
             mxInput->setConnectedNode(mxNextNode);
         }
     }
@@ -634,9 +708,37 @@ _CreateNodeGraphFromTerminalNodeConnections(
             mx::InputPtr mxInput =
                 _AddNodeInput(netInterface, currConn, connName, mxDoc, 
                     mxShaderNode, mxUpstreamNode);
+            TF_DEBUG(HDMTLX_DOCUMENT).Msg(
+                "Connecting NodeGraph output '%s' to input '%s'\n",
+                mxOutput->getName().c_str(), mxInput->getName().c_str());
             mxInput->setConnectedOutput(mxOutput);
         }
     }
+}
+
+std::string
+HdMtlxGetMxTerminalName(
+    HdMaterialNetworkInterface *netInterface,
+    TfToken const& hdTerminalNodeName)
+{
+    const mx::NodeDefPtr terminalNodeDef =
+        HdMtlxGetNodeDef(netInterface->GetNodeType(hdTerminalNodeName));
+    if (!terminalNodeDef) {
+        return HdMtlxTokens->surfaceshaderName;
+    }
+    return HdMtlxGetMxTerminalName(terminalNodeDef->getType());
+}
+
+std::string
+HdMtlxGetMxTerminalName(std::string const& terminalType)
+{
+    if (terminalType == mx::SURFACE_SHADER_TYPE_STRING) {
+        return HdMtlxTokens->surfaceshaderName;
+    } else if (terminalType == mx::DISPLACEMENT_SHADER_TYPE_STRING) {
+        return HdMtlxTokens->displacementshaderName;
+    }
+    // default to Surface
+    return HdMtlxTokens->surfaceshaderName;
 }
 
 // Create a MaterialX Document from the given HdMaterialNetwork2
@@ -676,10 +778,17 @@ HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
     if (!netInterface) {
         return nullptr;
     }
+    
+    TF_DEBUG(HDMTLX_DOCUMENT).Msg("Create Mtlx Document for terminal <%s>\n", 
+        terminalNodeName.GetText());
 
     // Initialize a MaterialX Document
     mx::DocumentPtr mxDoc = mx::createDocument();
+#if MTLX_COMBINED_VERSION >= 13900
+    mxDoc->setDataLibrary(libraries);
+#else
     mxDoc->importLibrary(libraries);
+#endif
 
     // Get the version of the MaterialX document if specified, otherwise
     // default to v1.38. Note that we should always default to 1.38 to handle 
@@ -707,16 +816,23 @@ HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
         TF_WARN("Unsupported terminal node type '%s' cannot find the "
                 "associated NodeDef.", hdTerminalType.GetText());
     }
-    const std::string mxTerminalType = 
+
+    const std::string mxTerminalCategory = 
         (terminalNodeDef) ? _GetMxNodeString(terminalNodeDef) : "";
-    mx::NodePtr mxShaderNode = mxDoc->addNode(
-        mxTerminalType,
-        HdMtlxTokens->surfaceshaderName, mx::SURFACE_SHADER_TYPE_STRING);
+    const std::string mxTerminalType = (terminalNodeDef) 
+        ? terminalNodeDef->getType() : mx::SURFACE_SHADER_TYPE_STRING;
+    const std::string mxTerminalName = HdMtlxGetMxTerminalName(mxTerminalType);
+    const mx::NodePtr mxShaderNode = mxDoc->addNode(
+        mxTerminalCategory, mxTerminalName, mxTerminalType);
 
     const std::string &materialName =
         netInterface->GetMaterialPrimPath().GetName();
     mx::NodePtr mxMaterial = mxDoc->addMaterialNode(
         mxDoc->createValidChildName(materialName), mxShaderNode);
+
+    TF_DEBUG(HDMTLX_DOCUMENT).Msg("Create MaterialX Material '%s' with terminal "
+        "'%s' of type '%s'\n", materialName.c_str(), 
+        mxTerminalName.c_str(), mxTerminalType.c_str());
 
     // Create the NodeGraph
     _CreateNodeGraphFromTerminalNodeConnections(
@@ -728,7 +844,8 @@ HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
         netInterface, terminalNodeName, terminalNodeDef, mxShaderNode);
 
     if (TfDebug::IsEnabled(HDMTLX_VERSION_UPGRADE)) {
-        const std::string filename = mxMaterial->getName() + "_before.mtlx";
+        const std::string filename =
+            mxMaterial->getName() + "_" + mxTerminalName + "_before.mtlx";
         TF_DEBUG(HDMTLX_VERSION_UPGRADE).Msg(
             "[%s] : MaterialX document before upgrade: '%s'\n",
             TF_FUNC_NAME().c_str(), filename.c_str());
@@ -737,21 +854,42 @@ HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
 
     // Potentially upgrade the MaterialX document to the "current" version,
     // using the MaterialX upgrade mechanism.
-    mxDoc->upgradeVersion();
+    try {
+        mxDoc->upgradeVersion();
+    } catch (mx::Exception& exception) {
+        TF_DEBUG(HDMTLX_VERSION_UPGRADE).Msg(
+            "[%s] : MaterialX document failed upgrade.\nException: %s\n",
+            TF_FUNC_NAME().c_str(), exception.what());
+    }
 
     if (TfDebug::IsEnabled(HDMTLX_VERSION_UPGRADE)) {
-        const std::string filename = mxMaterial->getName() + "_after.mtlx";
+        const std::string filename =
+            mxMaterial->getName() + "_" + mxTerminalName + "_after.mtlx";
         TF_DEBUG(HDMTLX_VERSION_UPGRADE).Msg(
-            "[%s] : MaterialX document after upgrade: '%s'\n",
+            "[%s] : MaterialX document after upgrade: '%s'\n\n",
             TF_FUNC_NAME().c_str(), filename.c_str());
         mx::writeToXmlFile(mxDoc, mx::FilePath(filename));
     } 
-    else if (TfDebug::IsEnabled(HDMTLX_WRITE_DOCUMENT)) {
-        const std::string filename = mxMaterial->getName() + ".mtlx";
+    else if (TfDebug::IsEnabled(HDMTLX_WRITE_DOCUMENT) ||
+        TfDebug::IsEnabled(HDMTLX_WRITE_DOCUMENT_WITHOUT_INCLUDES)) {
+        const std::string filename =
+            mxMaterial->getName() + "_" + mxTerminalName + ".mtlx";
         TF_DEBUG(HDMTLX_WRITE_DOCUMENT).Msg(
-            "[%s] : MaterialX document: '%s'\n",
+            "[%s] : MaterialX document: '%s'\n\n",
             TF_FUNC_NAME().c_str(), filename.c_str());
-        mx::writeToXmlFile(mxDoc, mx::FilePath(filename));
+        TF_DEBUG(HDMTLX_WRITE_DOCUMENT_WITHOUT_INCLUDES).Msg(
+            "[%s] : MaterialX document: '%s'\n\n",
+            TF_FUNC_NAME().c_str(), filename.c_str());
+
+        mx::XmlWriteOptions mxWriteOptions;
+        if (TfDebug::IsEnabled(HDMTLX_WRITE_DOCUMENT_WITHOUT_INCLUDES)) {
+            mxWriteOptions.elementPredicate =
+                [](mx::ConstElementPtr elem) -> bool {
+                // skip writing all includes for brevity
+                return !elem->hasSourceUri();
+            };
+        }
+        mx::writeToXmlFile(mxDoc, mx::FilePath(filename), &mxWriteOptions);
     }
 
     // Validate the MaterialX Document.
@@ -761,6 +899,9 @@ HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
         if (!mxDoc->validate(&message)) {
             TF_WARN("Validation warnings for generated MaterialX file.\n%s\n", 
                 message.c_str());
+        } else {
+            TF_DEBUG(HDMTLX_DOCUMENT).Msg("Mtlx Document for terminal <%s> "
+                "validated by MaterialX.\n\n", terminalNodeName.GetText());
         }
     }
     return mxDoc;

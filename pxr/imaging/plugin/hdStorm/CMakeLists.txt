@@ -7,15 +7,6 @@ if (NOT ${PXR_BUILD_GPU_SUPPORT})
     return()
 endif()
 
-set(optionalPublicClasses "")
-
-if (OPENSUBDIV_HAS_GLSL_TRANSFORM_FEEDBACK)
-    add_definitions(-DOPENSUBDIV_HAS_GLSL_TRANSFORM_FEEDBACK)
-endif()
-if (OPENSUBDIV_HAS_GLSL_COMPUTE)
-    add_definitions(-DOPENSUBDIV_HAS_GLSL_COMPUTE)
-endif()
-
 pxr_plugin(hdStorm
     LIBRARIES
         plug
@@ -27,10 +18,7 @@ pxr_plugin(hdStorm
         hdSt
         ${OPENSUBDIV_LIBRARIES}
 
-    INCLUDE_DIRS
-        ${OPENSUBDIV_INCLUDE_DIR}
-
-    PUBLIC_CLASSES
+    PRIVATE_CLASSES
         rendererPlugin
 
     RESOURCE_FILES

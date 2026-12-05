@@ -617,34 +617,47 @@ _ValidateIsMultipleApplyAPI(
     return true;
 }
 
-// Determines whether the given prim type can have the given API schema applied 
-// to it based on a list of types the API "can only be applied to". If the 
-// list is empty, this always returns true, otherwise the prim type must be in 
-// the list or derived from a type in the list.
+// Determines whether the given prim is a valid target for applying the given
+// API schema, per the API's "can only be applied to" list. The list may name
+// typed schemas and / or applied API schemas and means "any of": valid if the
+// prim's type is (or derives from) a listed typed schema, or the prim has a
+// listed API schema applied. An empty list allows any prim.
 static bool 
-_IsPrimTypeValidApplyToTarget(const TfType &primType, 
-                              const TfToken &apiSchemaTypeName,
-                              const TfToken &instanceName,
-                              std::string *whyNot)
+_IsPrimValidApplyToTarget(
+    const UsdPrim &prim, 
+    const TfToken &apiSchemaTypeName,
+    const TfToken &instanceName,
+    std::string *whyNot)
 {
-    // Get the list of prim types this API "can only apply to" if any.
-    const TfTokenVector &canOnlyApplyToTypes =
+    // Get the list of prim types and API Schemas this API "can only apply to" 
+    // if any.
+    const TfTokenVector &canOnlyApplyToNames =
         UsdSchemaRegistry::GetAPISchemaCanOnlyApplyToTypeNames(
             apiSchemaTypeName, instanceName);
 
     // If no "can only apply to" types are found, the schema can be 
     // applied to any prim type (including empty or invalid prims types)
-    if (canOnlyApplyToTypes.empty()) {
+    if (canOnlyApplyToNames.empty()) {
         return true;
     }
 
-    // If the prim type or any of its ancestor types are in the list, then it's
-    // valid!
-    if (!primType.IsUnknown()) {
-        for (const TfToken &allowedPrimTypeName : canOnlyApplyToTypes) {
+    const TfType primType = prim.GetPrimTypeInfo().GetSchemaType();
+    for (const TfToken &allowedName : canOnlyApplyToNames) {
+        // We can have API Schemas applied on a type-less prim, so no check for
+        // unknown prim type here. But we must check for typed schema check, 
+        // in the else branch below.
+        const std::pair<TfToken, TfToken> typeAndInstance =
+            UsdSchemaRegistry::GetTypeNameAndInstance(allowedName);
+        if (UsdSchemaRegistry::IsAppliedAPISchema(typeAndInstance.first)) {
+            const bool hasAPI = typeAndInstance.second.IsEmpty() ?
+                prim.HasAPI(typeAndInstance.first) :
+                prim.HasAPI(typeAndInstance.first, typeAndInstance.second);
+            if (hasAPI) {
+                return true;
+            }
+        } else if (!primType.IsUnknown()) {
             const TfType allowedPrimType = 
-                UsdSchemaRegistry::GetTypeFromSchemaTypeName(
-                    allowedPrimTypeName);
+                UsdSchemaRegistry::GetTypeFromSchemaTypeName(allowedName);
             if (primType.IsA(allowedPrimType)) {
                 return true;
             }
@@ -654,11 +667,11 @@ _IsPrimTypeValidApplyToTarget(const TfType &primType,
     // Otherwise, it wasn't in the list and can't be applied to.
     if (whyNot) {
         *whyNot = TfStringPrintf(
-            "API schema '%s' can only be applied to prims of the following "
-            "types: %s.", 
+            "API schema '%s' can only be applied to prims that are of "
+            "following type, or have following API schema applied: %s.", 
             SdfPath::JoinIdentifier(apiSchemaTypeName, instanceName).c_str(), 
-            TfStringJoin(canOnlyApplyToTypes.begin(),
-                         canOnlyApplyToTypes.end(), ", ").c_str());
+            TfStringJoin(canOnlyApplyToNames.begin(),
+                         canOnlyApplyToNames.end(), ", ").c_str());
     }
     return false;
 }
@@ -680,10 +693,10 @@ UsdPrim::_CanApplySingleApplyAPI(
         return false;
     }
 
-    // Return whether this prim's type is a valid target for applying the given
+    // Return whether this prim is a valid target for applying the given
     // API schema.
-    return _IsPrimTypeValidApplyToTarget(
-        GetPrimTypeInfo().GetSchemaType(), 
+    return _IsPrimValidApplyToTarget(
+        *this,
         schemaInfo.identifier,
         /*instanceName=*/ TfToken(),
         whyNot);
@@ -729,10 +742,10 @@ UsdPrim::_CanApplyMultipleApplyAPI(
         return false;
     }
 
-    // Return whether this prim's type is a valid target for applying the given
+    // Return whether this prim is a valid target for applying the given
     // API schema and instance name.
-    return _IsPrimTypeValidApplyToTarget(
-        GetPrimTypeInfo().GetSchemaType(), 
+    return _IsPrimValidApplyToTarget(
+        *this,
         schemaInfo.identifier,
         instanceName,
         whyNot);
@@ -1186,40 +1199,6 @@ UsdPrim::_MakeProperties(const TfTokenVector &names) const
     return props;
 }
 
-// Change the order of items in 'names' so that all the things in 'order' that
-// are also in 'names' are at the beginning in the order that they appear in
-// 'order', followed by any remaining items in 'names' in their existing order.
-static void
-_ApplyOrdering(const TfTokenVector &order, TfTokenVector *names)
-{
-    // If order is empty or names is empty, nothing to do.
-    if (order.empty() || names->empty())
-        return;
-
-    // Perf note: this walks 'order' and linear searches 'names' to find each
-    // element, for O(M*N) operations, where M and N are the lengths of 'order'
-    // and 'names'.  We hope 1) that propertyOrder stmts are relatively rare and
-    // 2) that property lists are relatively short.  If those assumptions fail,
-    // this may need revisiting.  In some quick microbenchmarking, this linear
-    // search seems to outperform binary search up to about 5000 names.  We
-    // suspect this is because linear search does TfToken pointer comparisons,
-    // while binary search has to dereference and do string comparisons.
-
-    typedef TfTokenVector::iterator Iter;
-
-    Iter namesRest = names->begin(), namesEnd = names->end();
-    for (const TfToken &oName: order) {
-        // Look for this name from 'order' in the rest of 'names'.
-        Iter i = std::find(namesRest, namesEnd, oName);
-        if (i != namesEnd) {
-            // Found.  Move to the front by rotating the sub-range.  Using
-            // std::rotate invokes swap(), which avoids TfToken refcounting.
-            // Also advance 'namesRest' to the next element.
-            std::rotate(namesRest++, i, i+1);
-        }
-    }
-}
-
 bool 
 UsdPrim::RemoveProperty(const TfToken &propName) 
 {
@@ -1275,6 +1254,38 @@ UsdPrim::GetPropertyOrder() const
     TfTokenVector order;
     GetMetadata(SdfFieldKeys->PropertyOrder, &order);
     return order;
+}
+
+void
+UsdPrim::ApplyPropertyOrder(const TfTokenVector &order, TfTokenVector *names)
+{
+    // If order is empty or names is empty, nothing to do.
+    if (order.empty() || names->empty()) {
+        return;
+    }
+
+    // Perf note: this walks 'order' and linear searches 'names' to find each
+    // element, for O(M*N) operations, where M and N are the lengths of 'order'
+    // and 'names'.  We hope 1) that propertyOrder stmts are relatively rare and
+    // 2) that property lists are relatively short.  If those assumptions fail,
+    // this may need revisiting.  In some quick microbenchmarking, this linear
+    // search seems to outperform binary search up to about 5000 names.  We
+    // suspect this is because linear search does TfToken pointer comparisons,
+    // while binary search has to dereference and do string comparisons.
+
+    typedef TfTokenVector::iterator Iter;
+
+    Iter namesRest = names->begin(), namesEnd = names->end();
+    for (const TfToken &oName: order) {
+        // Look for this name from 'order' in the rest of 'names'.
+        Iter i = std::find(namesRest, namesEnd, oName);
+        if (i != namesEnd) {
+            // Found.  Move to the front by rotating the sub-range.  Using
+            // std::rotate invokes swap(), which avoids TfToken refcounting.
+            // Also advance 'namesRest' to the next element.
+            std::rotate(namesRest++, i, i+1);
+        }
+    }
 }
 
 using TokenRobinSet = pxr_tsl::robin_set<TfToken, TfToken::HashFunctor>;
@@ -1354,7 +1365,7 @@ UsdPrim::_GetPropertyNames(
         std::copy(names.begin(), names.end(), namesVec.begin());
         sort(namesVec.begin(), namesVec.end(), TfDictionaryLessThan());
         if (applyOrder) {
-            _ApplyOrdering(GetPropertyOrder(), &namesVec);
+            ApplyPropertyOrder(GetPropertyOrder(), &namesVec);
         }
     }
 

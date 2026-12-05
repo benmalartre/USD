@@ -401,7 +401,7 @@ Pcp_PrimSpecOrDescendantHasRelocates(const SdfLayerHandle& layer,
 {
     TRACE_FUNCTION();
 
-    if (layer->HasField(primPath, SdfFieldKeys->Relocates)) {
+    if (layer->HasField(primPath, Pcp_Fields->primRelocates)) {
         return true;
     }
 
@@ -1090,7 +1090,7 @@ PcpChanges::DidChange(const PcpCache* cache,
                     }
                 }
                 
-                if (entry.HasInfoChange(SdfFieldKeys->Relocates)) {
+                if (entry.HasInfoChange(Pcp_Fields->primRelocates)) {
                     layerStackChangeMask |= LayerStackRelocatesChange;
                 }
             }
@@ -1528,7 +1528,7 @@ PcpChanges::_MarkReferencingSitesAsSignificantlyChanged(
             // If this layer stack no longer has any opinions at dep.sitePath,
             // composed prims that reference this site must be recomputed to
             // detect the broken reference.
-            if (PcpComposeSiteHasPrimSpecs(
+            if (PcpComposeSiteHasSpecs(
                 layerStack, dep.sitePath, 
                 cacheChanges.layersAffectedByMutingOrRemoval)) {
                 continue;
@@ -1850,7 +1850,7 @@ static bool
 _NoLongerHasAnySpecs(const PcpCacheChanges& changes, const PcpPrimIndex& primIndex)
 {
     for (const PcpNodeRef &node: primIndex.GetNodeRange()) {
-        if (PcpComposeSiteHasPrimSpecs(
+        if (PcpComposeSiteHasSpecs(
                 node.GetLayerStack(), node.GetPath(), 
                 changes.layersAffectedByMutingOrRemoval)) {
             return false;
@@ -2379,7 +2379,7 @@ PcpChanges::_DidAddOrRemoveSublayer(
         layer ? layer->GetIdentifier().c_str() : "invalid");
 
     const auto& processChanges = 
-        [this, &cache, &sublayerPath, &debugSummary, &layer, &cacheChanges](
+        [this, &cache, &sublayerPath, &debugSummary, &cacheChanges](
             const SdfLayerRefPtr sublayer,
             const PcpLayerStackPtrVector& layerStacks,
             _SublayerChangeType sublayerChange)

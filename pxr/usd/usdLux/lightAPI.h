@@ -98,6 +98,14 @@ class SdfAssetPath;
 /// that may each be preferable depending on the scenario and how
 /// to best express the intent of the light setup.
 /// 
+/// <b>Encapsulation</b>
+/// A prim with LightAPI applied must not be parented under a
+/// UsdShadeConnectable prim, with the exception of prims which themselves have
+/// UsdLuxLightAPI applied. Some lighting scenarios require light prims to be 
+/// parented under other light prims. For example, a DomeLight might contain
+/// PortalLight children to refine the lighting for a particular scene.
+/// 
+/// 
 ///
 /// For any described attribute \em Fallback \em Value or \em Allowed \em Values below
 /// that are text/tokens, the actual token is published and defined in \ref UsdLuxTokens.
@@ -223,12 +231,12 @@ public:
     /// The default shaderId for the intrinsic UsdLux lights (RectLight, 
     /// DistantLight, etc.) are set to default to the light's type name. For 
     /// each intrinsic UsdLux light, we will always register an SdrShaderNode in
-    /// the SdrRegistry, with the identifier matching the type name and the 
-    /// source type "USD", that corresponds to the light's inputs.
+    /// the SdrRegistry, with the identifier matching the type name and the
+    /// shading system "USD", that corresponds to the light's inputs.
     /// \see GetShaderId
     /// \see GetShaderIdAttrForRenderContext
     /// \see SdrRegistry::GetShaderNodeByIdentifier
-    /// \see SdrRegistry::GetShaderNodeByIdentifierAndType
+    /// \see SdrRegistry::GetShaderNodeByIdentifierAndSystem
     /// 
     ///
     /// | ||

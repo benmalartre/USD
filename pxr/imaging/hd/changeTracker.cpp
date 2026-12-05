@@ -35,6 +35,7 @@ HdChangeTracker::HdChangeTracker()
     , _instancerInstancerDependencies()
     , _sprimSprimTargetDependencies()
     , _sprimSprimSourceDependencies()
+    , _sprimRprimTargetDependencies()
     // Note: Version numbers start at 1, with observers resetting theirs to 0.
     // This is to cause a version mismatch during first-time processing.
     , _varyingStateVersion(1)
@@ -100,25 +101,6 @@ HdChangeTracker::MarkRprimDirty(SdfPath const& id, HdDirtyBits bits)
     }
 
     if (_emulationSceneIndex) {
-
-        // There's a set of dirty bits that are used as internal signalling
-        // in hydra, and aren't related to scene data.  These, we need to
-        // pass through directly.
-        const HdDirtyBits internalDirtyBits =
-            HdChangeTracker::InitRepr |
-            HdChangeTracker::Varying |
-            HdChangeTracker::NewRepr |
-            HdChangeTracker::CustomBitsMask;
-
-        if (bits & internalDirtyBits) {
-            _MarkRprimDirty(id, bits & internalDirtyBits);
-        }
-
-         // If we're only processing internal bits, skip calling DirtyPrims.
-        if ((bits & ~internalDirtyBits) == 0) {
-            return;
-        }
-
         // We need to dispatch based on prim type.
         HdSceneIndexPrim prim = _emulationSceneIndex->GetPrim(id);
         HdDataSourceLocatorSet locators;
@@ -319,6 +301,20 @@ HdChangeTracker::RemoveSprimSprimDependency(SdfPath const& parentSprimId,
 {
     _RemoveDependency(_sprimSprimTargetDependencies, parentSprimId, sprimId);
     _RemoveDependency(_sprimSprimSourceDependencies, sprimId, parentSprimId);
+}
+
+void
+HdChangeTracker::AddSprimRprimDependency(SdfPath const& sprimId,
+                                         SdfPath const& rprimId)
+{
+    _AddDependency(_sprimRprimTargetDependencies, sprimId, rprimId);
+}
+
+void
+HdChangeTracker::RemoveSprimRprimDependency(SdfPath const& sprimId,
+                                            SdfPath const& rprimId)
+{
+    _RemoveDependency(_sprimRprimTargetDependencies, sprimId, rprimId);
 }
 
 void
@@ -658,7 +654,12 @@ HdChangeTracker::_MarkSprimDirty(SdfPath const& id, HdDirtyBits bits)
     _DependencyMap::const_accessor aIR;
     if (_sprimSprimTargetDependencies.find(aIR, id)) {
         for (SdfPath const& dep : aIR->second) {
-            MarkSprimDirty(dep, ~Clean);
+            _MarkSprimDirty(dep, ~Clean);
+        }
+    }
+    if (_sprimRprimTargetDependencies.find(aIR, id)) {
+        for (SdfPath const& dep : aIR->second) {
+            _MarkRprimDirty(dep, ~Clean);
         }
     }
 

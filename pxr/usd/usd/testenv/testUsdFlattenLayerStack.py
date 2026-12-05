@@ -82,27 +82,27 @@ class TestUsdFlattenLayerStack(unittest.TestCase):
             self.assertEqual( a.GetResolveInfo(5).GetSource(),
                     Usd.ResolveInfoSourceValueClips )
 
-            # Confirm time code values were resolve across the offset layer
-            p = stage.GetPrimAtPath('/TimeCodeTest')
+            # Confirm time code values were resolved across the offset layer
+            p = stage.GetPrimAtPath('/TimeTest')
 
             # Prim metadata
             self.assertEqual(p.GetMetadata("timeCodeTest"), 0.0)
             self.assertEqual(p.GetMetadata("timeCodeArrayTest"), 
-                             Sdf.TimeCodeArray([0.0, 10.0]))
+                             Vt.TimeCodeArray([0.0, 10.0]))
             self.assertEqual(p.GetMetadata("doubleTest"), 10.0)
 
             self.assertEqual(
                 p.GetMetadataByDictKey("customData", "timeCode"), 0.0)
             self.assertEqual(
                 p.GetMetadataByDictKey("customData", "timeCodeArray"), 
-                Sdf.TimeCodeArray([0.0, 10.0]))
+                Vt.TimeCodeArray([0.0, 10.0]))
             self.assertEqual(
                 p.GetMetadataByDictKey("customData", "doubleVal"), 10.0)
             self.assertEqual(
                 p.GetMetadataByDictKey("customData", "subDict:timeCode"), 0.0)
             self.assertEqual(
                 p.GetMetadataByDictKey("customData", "subDict:timeCodeArray"), 
-                Sdf.TimeCodeArray([0.0, 10.0]))
+                Vt.TimeCodeArray([0.0, 10.0]))
             self.assertEqual(
                 p.GetMetadataByDictKey("customData", "subDict:doubleVal"), 10.0)
 
@@ -114,16 +114,46 @@ class TestUsdFlattenLayerStack(unittest.TestCase):
             self.assertEqual(a.Get(-9), 10.0)
 
             a = p.GetAttribute("TimeCodeArray")
-            self.assertEqual(a.Get(), Sdf.TimeCodeArray([0.0, 10.0]))
+            self.assertEqual(a.Get(), Vt.TimeCodeArray([0.0, 10.0]))
             self.assertEqual(a.GetTimeSamples(), [-10.0, -9.0])
-            self.assertEqual(a.Get(-10.0), Sdf.TimeCodeArray([0.0, 20.0]))
-            self.assertEqual(a.Get(-9), Sdf.TimeCodeArray([10.0, 30.0]))
+            self.assertEqual(a.Get(-10.0), Vt.TimeCodeArray([0.0, 20.0]))
+            self.assertEqual(a.Get(-9), Vt.TimeCodeArray([10.0, 30.0]))
 
             a = p.GetAttribute("Double")
             self.assertEqual(a.Get(), 10.0)
             self.assertEqual(a.GetTimeSamples(), [-10.0, -9.0])
             self.assertEqual(a.Get(-10.0), 10.0)
             self.assertEqual(a.Get(-9), 20.0)
+
+            # Duration values are only scaled, not offset, so with a scale of
+            # 1.0 the values are unchanged; the time sample keys still receive
+            # the full offset like all other types.
+            self.assertEqual(p.GetMetadata("durationTest"), 10.0)
+            self.assertEqual(p.GetMetadata("durationArrayTest"),
+                             Vt.DurationArray([10.0, 20.0]))
+            self.assertEqual(
+                p.GetMetadataByDictKey("customData", "durationVal"), 10.0)
+            self.assertEqual(
+                p.GetMetadataByDictKey("customData", "durationArray"),
+                Vt.DurationArray([10.0, 20.0]))
+            self.assertEqual(
+                p.GetMetadataByDictKey("customData", "subDict:durationVal"),
+                10.0)
+            self.assertEqual(
+                p.GetMetadataByDictKey("customData", "subDict:durationArray"),
+                Vt.DurationArray([10.0, 20.0]))
+
+            a = p.GetAttribute("Duration")
+            self.assertEqual(a.Get(), 10.0)
+            self.assertEqual(a.GetTimeSamples(), [-10.0, -9.0])
+            self.assertEqual(a.Get(-10.0), 10.0)
+            self.assertEqual(a.Get(-9), 20.0)
+
+            a = p.GetAttribute("DurationArray")
+            self.assertEqual(a.Get(), Vt.DurationArray([10.0, 20.0]))
+            self.assertEqual(a.GetTimeSamples(), [-10.0, -9.0])
+            self.assertEqual(a.Get(-10.0), Vt.DurationArray([10.0, 30.0]))
+            self.assertEqual(a.Get(-9), Vt.DurationArray([20.0, 40.0]))
 
             # Variant sets and selections
             p = stage.GetPrimAtPath('/assetWithVariant')
@@ -382,6 +412,45 @@ class TestUsdFlattenLayerStack(unittest.TestCase):
         self.assertEqual(b.Get(), 5.0)
         self.assertEqual(b.Get(1), 5.0)
 
+    def test_TimeCodeDurationScaling(self):
+        """Tests that flattening a layer offset with both a non-zero offset and
+        a non-unit scale remaps timecode values affinely (value*scale + offset)
+        but only scales duration values (value*scale, no offset), while the
+        time sample keys of all types receive the full offset."""
+
+        src_stage = Usd.Stage.Open('scaledOffset_root.usda')
+        src_layer_stack = src_stage._GetPcpCache().layerStack
+        layer = Usd.FlattenLayerStack(src_layer_stack, tag='scaledOffset')
+
+        result_stage = Usd.Stage.Open(layer)
+
+        for stage in [src_stage, result_stage]:
+            p = stage.GetPrimAtPath('/ScaledTimeTest')
+
+            # The sublayer offset is (offset=10, scale=2), so sample keys are
+            # remapped as key*2 + 10: {0, 1} -> {10, 12}.
+
+            # Plain doubles: values are untouched; only the keys are remapped.
+            a = p.GetAttribute("Double")
+            self.assertEqual(a.Get(), 10.0)
+            self.assertEqual(a.GetTimeSamples(), [10.0, 12.0])
+            self.assertEqual(a.Get(10), 10.0)
+            self.assertEqual(a.Get(12), 20.0)
+
+            # Timecodes: values are scaled and offset (value*2 + 10).
+            a = p.GetAttribute("TimeCode")
+            self.assertEqual(a.Get(), 30.0)
+            self.assertEqual(a.GetTimeSamples(), [10.0, 12.0])
+            self.assertEqual(a.Get(10), 30.0)
+            self.assertEqual(a.Get(12), 50.0)
+
+            # Durations: values are scaled only, not offset (value*2).
+            a = p.GetAttribute("Duration")
+            self.assertEqual(a.Get(), 20.0)
+            self.assertEqual(a.GetTimeSamples(), [10.0, 12.0])
+            self.assertEqual(a.Get(10), 20.0)
+            self.assertEqual(a.Get(12), 40.0)
+
     def test_ValueBlocks(self):
         src_stage = Usd.Stage.Open('valueBlocks_root.usda')
         src_layer_stack = src_stage._GetPcpCache().layerStack
@@ -560,6 +629,243 @@ class TestUsdFlattenLayerStack(unittest.TestCase):
         expectedTargets = Sdf.PathListOp()
         expectedTargets.explicitItems = [Sdf.Path('/A')]
         self.assertEqual(attrSpec.GetInfo('targetPaths'), expectedTargets)
+
+    def test_LayerOffsetsForReferencesAndPayloads(self):
+        """Tests that layer offsets are correctly applied to references and 
+        payloads for sublayers with timeCodesPerSecond values that differ
+        from the root layer stack"""
+
+        stage = Usd.Stage.Open(
+            'mixedTimeCodesPerSecondListOps/base_prepend.usda')
+        self.assertIsNotNone(stage)
+
+        layer = Usd.FlattenLayerStack(stage._GetPcpCache().layerStack)
+        self.assertIsNotNone(layer)
+        resultStage = Usd.Stage.Open(layer)
+        self.assertIsNotNone(resultStage)
+
+        primSpec = layer.GetPrimAtPath('/World/PayloadIn24')
+        self.assertTrue(primSpec)
+
+        expectedPayloadListOp = Sdf.PayloadListOp.Create(
+            prependedItems = [Sdf.Payload(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")), 
+            layerOffset=Sdf.LayerOffset(0.0, 2.5))]
+        )
+        actualPayloadListOp = primSpec.GetInfo('payload')
+        actualPayloadListOp.prependedItems = [Sdf.Payload(
+            os.path.normcase(p.assetPath), layerOffset=p.layerOffset) 
+            for p in actualPayloadListOp.prependedItems]
+        self.assertEqual(expectedPayloadListOp, actualPayloadListOp)
+
+        self.assertTrue(resultStage.GetPrimAtPath(
+            '/World/PayloadIn24/asset_child'))
+
+        primSpec = layer.GetPrimAtPath('/World/ReferenceIn24')
+        self.assertTrue(primSpec)
+
+        expectedReferenceListOp = Sdf.ReferenceListOp.Create(
+            prependedItems = [Sdf.Reference(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")), 
+            layerOffset=Sdf.LayerOffset(0.0, 2.5))]
+        )
+        actualReferenceListOp = primSpec.GetInfo('references')
+        actualReferenceListOp.prependedItems = [Sdf.Reference(
+            os.path.normcase(r.assetPath), layerOffset=r.layerOffset) 
+            for r in actualReferenceListOp.prependedItems]
+        self.assertEqual(expectedReferenceListOp, actualReferenceListOp)
+
+        self.assertTrue(resultStage.GetPrimAtPath(
+            '/World/ReferenceIn24/asset_child'))
+
+    def test_DeleteListOpsWithVaryingTimecodesPerSecond(self):
+        """Tests that list ops with offsets present in multiple sublayers
+           are correctly flattened"""
+        
+        stage = Usd.Stage.Open(
+            'mixedTimeCodesPerSecondListOps/base_delete.usda')
+        self.assertIsNotNone(stage)
+
+        layer = Usd.FlattenLayerStack(stage._GetPcpCache().layerStack)
+        self.assertIsNotNone(layer)
+        resultStage = Usd.Stage.Open(layer)
+        self.assertIsNotNone(resultStage)
+
+        primSpec = layer.GetPrimAtPath('/World/PayloadIn24')
+        self.assertTrue(primSpec)
+
+        expectedPayloadListOp = Sdf.PayloadListOp.Create(
+            deletedItems = [Sdf.Payload(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")))]
+        )
+        actualPayloadListOp = primSpec.GetInfo('payload')
+        actualPayloadListOp.deletedItems = [Sdf.Payload(
+            os.path.normcase(p.assetPath), layerOffset=p.layerOffset) 
+            for p in actualPayloadListOp.deletedItems]
+        self.assertEqual(expectedPayloadListOp, actualPayloadListOp)
+
+        self.assertFalse(resultStage.GetPrimAtPath(
+            '/World/PayloadIn24/asset_child'))
+
+        primSpec = layer.GetPrimAtPath('/World/ReferenceIn24')
+        self.assertTrue(primSpec)
+    
+        expectedReferenceListOp = Sdf.ReferenceListOp.Create(
+            deletedItems = [Sdf.Reference(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")))]
+        )
+        actualReferenceListOp = primSpec.GetInfo('references')
+        actualReferenceListOp.deletedItems = [Sdf.Reference(
+            os.path.normcase(r.assetPath), layerOffset=r.layerOffset) 
+            for r in actualReferenceListOp.deletedItems]
+        self.assertEqual(expectedReferenceListOp, actualReferenceListOp)
+
+        self.assertFalse(resultStage.GetPrimAtPath(
+            '/World/ReferenceIn24/asset_child'))
+
+    def test_DeleteListOpsWithMatchingTimecodesPerSecond(self):
+        """Tests that list items are correctly resolved across sublayer arcs
+           with a time scale applied."""
+
+        stage = Usd.Stage.Open(
+            'mixedTimeCodesPerSecondListOps/base_delete_24.usda')
+        self.assertIsNotNone(stage)
+
+        layer = Usd.FlattenLayerStack(stage._GetPcpCache().layerStack)
+        self.assertIsNotNone(layer)
+        resultStage = Usd.Stage.Open(layer)
+        self.assertIsNotNone(resultStage)
+
+        primSpec = layer.GetPrimAtPath('/World/PayloadIn24')
+        self.assertTrue(primSpec)
+
+        expectedPayloadListOp = Sdf.PayloadListOp.Create(
+            deletedItems = [Sdf.Payload(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")))]
+        )
+        actualPayloadListOp = primSpec.GetInfo('payload')
+        actualPayloadListOp.deletedItems = [Sdf.Payload(
+            os.path.normcase(p.assetPath), layerOffset=p.layerOffset) 
+            for p in actualPayloadListOp.deletedItems]
+        self.assertEqual(expectedPayloadListOp, actualPayloadListOp)
+        self.assertFalse(resultStage.GetPrimAtPath(
+            '/World/PayloadIn24/asset_child'))
+
+        primSpec = layer.GetPrimAtPath('/World/ReferenceIn24')
+        self.assertTrue(primSpec)
+    
+        expectedReferenceListOp = Sdf.ReferenceListOp.Create(
+            deletedItems = [Sdf.Reference(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")))]
+        )
+        actualReferenceListOp = primSpec.GetInfo('references')
+        actualReferenceListOp.deletedItems = [Sdf.Reference(
+            os.path.normcase(r.assetPath), layerOffset=r.layerOffset) 
+            for r in actualReferenceListOp.deletedItems]
+        self.assertEqual(expectedReferenceListOp, actualReferenceListOp)
+
+        self.assertFalse(resultStage.GetPrimAtPath(
+            '/World/ReferenceIn24/asset_child'))
+        
+    def test_ListOpsWithMultipliedScale(self):
+        """Tests that list items are correctly resolved in cases where sublayers
+        have varying timeCodesPerSecond values"""
+        stage = Usd.Stage.Open(
+            'mixedTimeCodesPerSecondListOps/base_x2.usda')
+        self.assertIsNotNone(stage)
+
+        layer = Usd.FlattenLayerStack(stage._GetPcpCache().layerStack)
+        self.assertIsNotNone(layer)
+        resultStage = Usd.Stage.Open(layer)
+        self.assertIsNotNone(resultStage)
+
+        primSpec = layer.GetPrimAtPath('/World/PayloadIn24')
+        self.assertTrue(primSpec)
+        expectedPayloadListOp = Sdf.PayloadListOp.Create(
+            prependedItems = [Sdf.Payload(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")),
+            layerOffset=Sdf.LayerOffset(0.0, 5.0))]
+        )
+        actualPayloadListOp = primSpec.GetInfo('payload')
+        actualPayloadListOp.prependedItems = [Sdf.Payload(
+            os.path.normcase(p.assetPath), layerOffset=p.layerOffset) 
+            for p in actualPayloadListOp.prependedItems]
+        self.assertEqual(expectedPayloadListOp, actualPayloadListOp)
+
+        self.assertTrue(resultStage.GetPrimAtPath(
+            '/World/PayloadIn24/asset_child'))
+        
+        primSpec = layer.GetPrimAtPath('/World/ReferenceIn24')
+        self.assertTrue(primSpec)
+
+        expectedReferenceListOp = Sdf.ReferenceListOp.Create(
+            deletedItems = [Sdf.Reference(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")),
+            layerOffset=Sdf.LayerOffset(0.0, 2.0))]
+        )
+        actualReferenceListOp = primSpec.GetInfo('references')
+        actualReferenceListOp.deletedItems = [Sdf.Reference(
+            os.path.normcase(r.assetPath), layerOffset=r.layerOffset) 
+            for r in actualReferenceListOp.deletedItems]
+        self.assertEqual(expectedReferenceListOp, actualReferenceListOp)
+
+        self.assertFalse(resultStage.GetPrimAtPath(
+            '/World/ReferenceIn24/asset_child'))
+
+    def test_ListOpsInSublayersWithScale(self):
+        """Tests that list items are correctly resolved across multiple 
+           sublayers"""
+        stage = Usd.Stage.Open(
+            'mixedTimeCodesPerSecondListOps/base_sub_scaled.usda')
+        self.assertIsNotNone(stage)
+
+        layer = Usd.FlattenLayerStack(stage._GetPcpCache().layerStack)
+        self.assertIsNotNone(layer)
+        resultStage = Usd.Stage.Open(layer)
+        self.assertIsNotNone(resultStage)
+
+        primSpec = layer.GetPrimAtPath('/World/PayloadIn24')
+        self.assertTrue(primSpec)
+
+        expectedPayloadListOp = Sdf.PayloadListOp.Create(
+            deletedItems = [Sdf.Payload(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")),
+            layerOffset=Sdf.LayerOffset(0.0, 2.0))]
+        )
+        actualPayloadListOp = primSpec.GetInfo('payload')
+        actualPayloadListOp.deletedItems = [Sdf.Payload(
+            os.path.normcase(p.assetPath), layerOffset=p.layerOffset) 
+            for p in actualPayloadListOp.deletedItems]
+        self.assertEqual(expectedPayloadListOp, actualPayloadListOp)
+
+    def test_ListOpsInSublayersWithOffsets(self):
+        """Tests that list ops from sublayers with multiple offsets take the
+           strongest opinion """
+        stage = Usd.Stage.Open(
+            'mixedTimeCodesPerSecondListOps/base_multi_offset_sublayer.usda')
+        self.assertIsNotNone(stage)
+
+        layer = Usd.FlattenLayerStack(stage._GetPcpCache().layerStack)
+        self.assertIsNotNone(layer)
+        resultStage = Usd.Stage.Open(layer)
+        self.assertIsNotNone(resultStage)
+
+        primSpec = layer.GetPrimAtPath('/World/PayloadIn24')
+        self.assertTrue(primSpec)
+        self.assertTrue(primSpec)
+
+        expectedPayloadListOp = Sdf.PayloadListOp.Create(
+            prependedItems = [Sdf.Payload(os.path.normcase(
+                os.path.abspath("mixedTimeCodesPerSecondListOps/asset.usda")),
+            layerOffset=Sdf.LayerOffset(0.0, 2.0))]
+        )
+        actualPayloadListOp = primSpec.GetInfo('payload')
+        actualPayloadListOp.prependedItems = [Sdf.Payload(
+            os.path.normcase(p.assetPath), layerOffset=p.layerOffset) 
+            for p in actualPayloadListOp.prependedItems]
+        
+        self.assertEqual(expectedPayloadListOp, actualPayloadListOp)
+
 
 if __name__=="__main__":
     # Register test plugin defining timecode metadata fields.

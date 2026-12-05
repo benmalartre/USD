@@ -53,12 +53,14 @@
 #include "pxr/imaging/hd/materialSchema.h"
 #include "pxr/imaging/hd/meshSchema.h"
 #include "pxr/imaging/hd/meshTopologySchema.h"
+#include "pxr/imaging/hd/primIdSchema.h"
 #include "pxr/imaging/hd/primvarsSchema.h"
 #include "pxr/imaging/hd/purposeSchema.h"
 #include "pxr/imaging/hd/renderBufferSchema.h"
 #include "pxr/imaging/hd/renderSettingsSchema.h"
 #include "pxr/imaging/hd/sampleFilterSchema.h"
 #include "pxr/imaging/hd/displayFilterSchema.h"
+#include "pxr/imaging/hd/energyFilterSchema.h"
 #include "pxr/imaging/hd/sphereSchema.h"
 #include "pxr/imaging/hd/subdivisionTagsSchema.h"
 #include "pxr/imaging/hd/visibilitySchema.h"
@@ -82,6 +84,21 @@ static TfStaticData<_SToBMap> Hd_SPrimSToBFncs;
 static TfStaticData<_BToSMap> Hd_SPrimBToSFncs;
 static TfStaticData<_SToBMap> Hd_RPrimSToBFncs;
 static TfStaticData<_BToSMap> Hd_RPrimBToSFncs;
+
+static
+const HdDataSourceLocator &
+_GetCustomBitsLocator()
+{
+    static const HdDataSourceLocator locator(TfToken("__customBits"));
+    return locator;
+}
+
+static
+HdDataSourceLocator
+_GetCustomBitLocator(const size_t i)
+{
+    return _GetCustomBitsLocator().Append(TfToken(TfStringPrintf("%zu", i)));
+}
 
 /*static*/
 void
@@ -185,6 +202,10 @@ HdDirtyBitsTranslator::RprimDirtyBitsToLocatorSet(TfToken const& primType,
         }
     }
 
+    if (bits & HdChangeTracker::DirtyPrimID) {
+        set->append(HdPrimIdSchema::GetDefaultLocator());
+    }
+
     if (bits & HdChangeTracker::DirtyPrimvar) {
         set->append(HdPrimvarsSchema::GetDefaultLocator());
     } else {
@@ -219,6 +240,16 @@ HdDirtyBitsTranslator::RprimDirtyBitsToLocatorSet(TfToken const& primType,
 
     if (bits & HdChangeTracker::DirtyTransform) {
         set->append(HdXformSchema::GetDefaultLocator());
+    }
+
+    if (bits & HdChangeTracker::CustomBitsMask) {
+        for (size_t i = 0, bit = HdChangeTracker::CustomBitsBegin;
+             bit <= HdChangeTracker::CustomBitsEnd;
+             bit <<= 1, i++) {
+            if (bits & bit) {
+                set->append(_GetCustomBitLocator(i));
+            }
+        }
     }
 
     if (!Hd_RPrimBToSFncs->empty()) {
@@ -345,6 +376,16 @@ HdDirtyBitsTranslator::SprimDirtyBitsToLocatorSet(TfToken const& primType,
         if (bits & HdChangeTracker::DirtyVisibility) {
             set->append(HdVisibilitySchema::GetDefaultLocator());
         }
+    } else if (primType == HdPrimTypeTokens->energyFilter) {
+        if (bits & HdChangeTracker::DirtyParams) {
+            set->append(HdEnergyFilterSchema::GetDefaultLocator());
+            set->append(HdDataSourceLocator(TfToken("ri:energyFilter:lpe")));
+            set->append(HdDataSourceLocator(TfToken("ri:energyFilter:enabled")));
+            set->append(HdDataSourceLocator(TfToken("ri:energyFilter:order")));
+        }
+        if (bits & HdChangeTracker::DirtyVisibility) {
+            set->append(HdVisibilitySchema::GetDefaultLocator());
+        }
     } else if (primType == HdPrimTypeTokens->imageShader) {
         if (bits & HdImageShader::DirtyEnabled) {
             set->append(HdImageShaderSchema::GetEnabledLocator());
@@ -441,6 +482,15 @@ HdDirtyBitsTranslator::BprimDirtyBitsToLocatorSet(TfToken const& primType,
         if (bits & HdRenderSettings::DirtyActive) {
             set->append(HdRenderSettingsSchema::GetActiveLocator());
         }
+        if (bits & HdRenderSettings::DirtyCamera) {
+            set->append(HdRenderSettingsSchema::GetCameraLocator());
+        }
+        if (bits & HdRenderSettings::DirtyDisableDepthOfField) {
+            set->append(HdRenderSettingsSchema::GetDisableDepthOfFieldLocator());
+        }
+        if (bits & HdRenderSettings::DirtyDisableMotionBlur) {
+            set->append(HdRenderSettingsSchema::GetDisableMotionBlurLocator());
+        }
         if (bits & HdRenderSettings::DirtyFrameNumber) {
             set->append(HdRenderSettingsSchema::GetFrameLocator());
         }
@@ -459,8 +509,8 @@ HdDirtyBitsTranslator::BprimDirtyBitsToLocatorSet(TfToken const& primType,
         if (bits & HdRenderSettings::DirtyRenderingColorSpace) {
             set->append(HdRenderSettingsSchema::GetRenderingColorSpaceLocator());
         }
-        if (bits & HdRenderSettings::DirtyShutterInterval) {
-            set->append(HdRenderSettingsSchema::GetShutterIntervalLocator());
+        if (bits & HdRenderSettings::DirtyUnionedSamplingInterval) {
+            set->append(HdRenderSettingsSchema::GetUnionedSamplingIntervalLocator());
         }
     } else if (HdLegacyPrimTypeIsVolumeField(primType)) {
         if (bits & HdField::DirtyParams) {
@@ -568,6 +618,28 @@ HdDirtyBitsTranslator::RprimLocatorSetToDirtyBits(
     // or parent (such as "" or "basisCurvesTopology/curveType") is present,
     // mark DirtyToplogy.  it points to the next element after
     // "basisCurvesTopology", setting us up to check for displayStyle.
+
+
+    // Locator (*): __customBits
+    if (_FindLocator(_GetCustomBitsLocator(), end, &it, false)) {
+        if (_GetCustomBitsLocator() == *it) {
+            bits |= HdChangeTracker::CustomBitsMask;
+        } else {
+            for (size_t i = 0, bit = HdChangeTracker::CustomBitsBegin;
+                 bit <= HdChangeTracker::CustomBitsEnd;
+                 bit <<= 1, i++) {
+                // Locator (*): __customBits > 0
+                //
+                // Locator (*): __customBits > 6
+                //
+                // where 0 <= i < 7, so lexicographic order of tokens is correct.
+                if (_FindLocator(_GetCustomBitLocator(i), end, &it)) {
+                    bits |= bit;
+                }
+            }
+        }
+    }
+
     if (primType == HdPrimTypeTokens->basisCurves) {
 
         // Locator (*): basisCurves > topology
@@ -749,6 +821,12 @@ HdDirtyBitsTranslator::RprimLocatorSetToDirtyBits(
         }
     }
 
+    // Locator (*): primId
+
+    if (_FindLocator(HdPrimIdSchema::GetDefaultLocator(), end, &it)) {
+        bits |= HdChangeTracker::DirtyPrimID;
+    }
+
     // Locator (*): primvars
 
     if (_FindLocator(HdPrimvarsSchema::GetDefaultLocator(), end, &it, false)) {
@@ -810,7 +888,7 @@ HdDirtyBitsTranslator::RprimLocatorSetToDirtyBits(
     if (_FindLocator(HdXformSchema::GetDefaultLocator(), end, &it)) {
         bits |= HdChangeTracker::DirtyTransform;
     }
-    
+
     if (!Hd_RPrimSToBFncs->empty())
     {
         const auto fncIt = Hd_RPrimSToBFncs->find(primType);
@@ -1010,6 +1088,22 @@ HdDirtyBitsTranslator::SprimLocatorSetToDirtyBits(
         if (_FindLocator(HdVisibilitySchema::GetDefaultLocator(), end, &it)) {
             bits |= HdChangeTracker::DirtyVisibility;
         }
+    } else if (primType == HdPrimTypeTokens->energyFilter) {
+        static const HdDataSourceLocator lpeLocator(
+            TfToken("ri:energyFilter:lpe"));
+        static const HdDataSourceLocator enabledLocator(
+            TfToken("ri:energyFilter:enabled"));
+        static const HdDataSourceLocator orderLocator(
+            TfToken("ri:energyFilter:order"));
+        if (_FindLocator(HdEnergyFilterSchema::GetDefaultLocator(), end, &it) ||
+            _FindLocator(lpeLocator, end, &it) ||
+            _FindLocator(enabledLocator, end, &it) ||
+            _FindLocator(orderLocator, end, &it)) {
+            bits |= HdChangeTracker::DirtyParams;
+        }
+        if (_FindLocator(HdVisibilitySchema::GetDefaultLocator(), end, &it)) {
+            bits |= HdChangeTracker::DirtyVisibility;
+        }
     } else if (primType == HdPrimTypeTokens->imageShader) {
         // The clause below also handles the case where the locator is
         // the empty locator.
@@ -1178,6 +1272,19 @@ HdDirtyBitsTranslator::BprimLocatorSetToDirtyBits(
                 end, &it)) {
             bits |= HdRenderSettings::DirtyActive;
         }
+        if (_FindLocator(
+            HdRenderSettingsSchema::GetCameraLocator(), end, &it)) {
+            bits |= HdRenderSettings::DirtyCamera;
+        }
+        if (_FindLocator(
+            HdRenderSettingsSchema::GetDisableDepthOfFieldLocator(),
+            end, &it)) {
+            bits |= HdRenderSettings::DirtyDisableDepthOfField;
+        }
+        if (_FindLocator(
+            HdRenderSettingsSchema::GetDisableMotionBlurLocator(), end, &it)) {
+            bits |= HdRenderSettings::DirtyDisableMotionBlur;
+        }
         if (_FindLocator(HdRenderSettingsSchema::GetFrameLocator(),
                 end, &it)) {
             bits |= HdRenderSettings::DirtyFrameNumber;
@@ -1195,7 +1302,7 @@ HdDirtyBitsTranslator::BprimLocatorSetToDirtyBits(
                 end, &it)) {
             bits |= HdRenderSettings::DirtyNamespacedSettings;
         }
-        // In lexicographic ordering of camel case strings, uppercase comes 
+        // In lexicographic ordering of camel case strings, uppercase comes
         // before lowercase, so renderProducts < renderingColorSpace
         if (_FindLocator(HdRenderSettingsSchema::GetRenderProductsLocator(),
                 end, &it)) {
@@ -1207,9 +1314,9 @@ HdDirtyBitsTranslator::BprimLocatorSetToDirtyBits(
             bits |= HdRenderSettings::DirtyRenderingColorSpace;
         }
         if (_FindLocator(
-                HdRenderSettingsSchema::GetShutterIntervalLocator(),
+                HdRenderSettingsSchema::GetUnionedSamplingIntervalLocator(),
                 end, &it)) {
-            bits |= HdRenderSettings::DirtyShutterInterval;
+            bits |= HdRenderSettings::DirtyUnionedSamplingInterval;
         }
     } else if (HdLegacyPrimTypeIsVolumeField(primType)) {
         if (_FindLocator(HdVolumeFieldSchema::GetDefaultLocator(), end, &it)) {

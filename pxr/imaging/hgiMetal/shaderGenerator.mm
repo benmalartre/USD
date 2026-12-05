@@ -195,6 +195,9 @@ _GetBuiltinOutputKeyword(HgiShaderFunctionParamDesc const &param,
     // Map from descriptor to Metal
     const static std::unordered_map<std::string, std::string> roleIndexM {
        {HgiShaderKeywordTokens->hdSampleMask, "sample_mask"},
+       {HgiShaderKeywordTokens->hdDepthAny, "depth(any)"},
+       {HgiShaderKeywordTokens->hdDepthGreater, "depth(greater)"},
+       {HgiShaderKeywordTokens->hdDepthLess, "depth(less)"}
     };
 
     //check if has a role
@@ -329,6 +332,13 @@ _GetDeclarationDefinitions()
         "    } return expected; }\n"
         "#define ATOMIC_COMP_SWAP(a, expected, desired)"
         " atomicCompSwap(&a, expected, desired)\n"
+
+        // Control flow attributes
+        "#define HGI_COMPILER_ATTR_UNROLL _Pragma(\"clang loop unroll(full)\")\n"
+        "#define HGI_COMPILER_ATTR_DONT_UNROLL _Pragma(\"clang loop unroll(disable)\")\n"
+        // MSL does not have control flow attributes for branches
+        "#define HGI_COMPILER_ATTR_FLATTEN\n"
+        "#define HGI_COMPILER_ATTR_DONT_FLATTEN\n"
         "\n";
 }
 
@@ -1524,11 +1534,12 @@ HgiMetalShaderGenerator::HgiMetalShaderGenerator(
         << "\n";
     }
 
-    if (_hgi->GetCapabilities()->requiresReturnAfterDiscard) {
-        macroSection << "#define discard discard_fragment(); "
-                        "discarded_fragment = true;\n";
-    } else {
-        macroSection << "#define discard discard_fragment();\n";
+    if (_GetShaderStage() == HgiShaderStageFragment) {
+        if (_hgi->GetCapabilities()->requiresReturnAfterDiscard) {
+            macroSection << "#define discard set_flag_and_discard_fragment()\n";
+        } else {
+            macroSection << "#define discard discard_fragment()\n";
+        }
     }
     
     CreateShaderSection<HgiMetalMacroShaderSection>(
@@ -1627,6 +1638,14 @@ void HgiMetalShaderGenerator::_Execute(std::ostream &ss)
             section->VisitScopeMemberDeclarations(ss);
         }
         ss << "\n// //////// Scope Function Definitions ////////\n";
+        if (_hgi->GetCapabilities()->requiresReturnAfterDiscard) {
+            if (this->_GetShaderStage() == HgiShaderStageFragment) {
+                ss << "void set_flag_and_discard_fragment() {\n"
+                      "    discarded_fragment = true;\n"
+                      "    discard_fragment();\n"
+                      "}\n";
+            }
+        }
         for (const HgiMetalShaderSectionUniquePtr &section : *shaderSections) {
             section->VisitScopeFunctionDefinitions(ss);
         }

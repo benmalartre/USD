@@ -57,13 +57,10 @@ public:
         HgiComputeCmdsDesc const& desc) override;
 
     HGIVULKAN_API
-        HgiAccelerationStructureCmdsUniquePtr CreateAccelerationStructureCmds() override;
+    HgiAccelerationStructureCmdsUniquePtr CreateAccelerationStructureCmds() override;
 
     HGIVULKAN_API
-        HgiRayTracingCmdsUniquePtr CreateRayTracingCmds() override;
-
-    HGIVULKAN_API
-    HgiTextureHandle CreateTexture(HgiTextureDesc const & desc) override;
+    HgiRayTracingCmdsUniquePtr CreateRayTracingCmds() override;
 
     HGIVULKAN_API
     HgiTextureHandle CreateTextureForInterop(
@@ -74,10 +71,6 @@ public:
     void DestroyTexture(HgiTextureHandle* texHandle) override;
 
     HGIVULKAN_API
-    HgiTextureViewHandle CreateTextureView(
-        HgiTextureViewDesc const& desc) override;
-
-    HGIVULKAN_API
     void DestroyTextureView(HgiTextureViewHandle* viewHandle) override;
 
     HGIVULKAN_API
@@ -85,9 +78,6 @@ public:
 
     HGIVULKAN_API
     void DestroySampler(HgiSamplerHandle* smpHandle) override;
-
-    HGIVULKAN_API
-    HgiBufferHandle CreateBuffer(HgiBufferDesc const & desc) override;
 
     HGIVULKAN_API
     void DestroyBuffer(HgiBufferHandle* bufHandle) override;
@@ -107,10 +97,6 @@ public:
     HGIVULKAN_API
     void DestroyShaderProgram(
         HgiShaderProgramHandle* shaderProgramHandle) override;
-
-    HGIVULKAN_API
-    HgiResourceBindingsHandle CreateResourceBindings(
-        HgiResourceBindingsDesc const& desc) override;
 
     HGIVULKAN_API
     void DestroyResourceBindings(HgiResourceBindingsHandle* resHandle) override;
@@ -207,6 +193,20 @@ public:
     }
 
 protected:
+    HGIVULKAN_API
+    HgiTextureHandle _CreateTexture(HgiTextureDesc const & desc) override;
+
+    HGIVULKAN_API
+    HgiTextureViewHandle _CreateTextureView(
+        HgiTextureViewDesc const& desc) override;
+
+    HGIVULKAN_API
+    HgiBufferHandle _CreateBuffer(HgiBufferDesc const & desc) override;
+
+    HGIVULKAN_API
+    HgiResourceBindingsHandle _CreateResourceBindings(
+        HgiResourceBindingsDesc const& desc) override;
+
     HGIVULKAN_API
     bool _SubmitCmds(HgiCmds* cmds, HgiSubmitWaitType wait) override;
 

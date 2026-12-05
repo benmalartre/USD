@@ -6,7 +6,10 @@
 //
 #include "pxr/imaging/hd/rendererPlugin.h"
 
+#include "pxr/imaging/hd/driver.h"
+#include "pxr/imaging/hd/renderDelegateAdapterRenderer.h"
 #include "pxr/imaging/hd/renderer.h"
+#include "pxr/imaging/hd/rendererCreateArgsSchema.h"
 #include "pxr/imaging/hd/rendererPluginRegistry.h"
 #include "pxr/imaging/hd/pluginRenderDelegateUniqueHandle.h"
 #include "pxr/imaging/hd/pluginRendererUniqueHandle.h"
@@ -43,9 +46,10 @@ HdRendererPlugin::CreateRenderDelegate(HdRenderSettingsMap const& settingsMap)
 HdRendererPlugin::~HdRendererPlugin() = default;
 
 HdPluginRenderDelegateUniqueHandle
-HdRendererPlugin::CreateDelegate(HdRenderSettingsMap const& settingsMap)
+HdRendererPlugin::CreateDelegate(
+    HdRenderSettingsMap const& settingsMap)
 {
-    if (!IsSupported()) {
+    if (!IsSupported(HdRendererCreateArgsSchema(nullptr))) {
         return nullptr;
     }
 
@@ -79,9 +83,12 @@ HdRendererPlugin::CreateDelegate(HdRenderSettingsMap const& settingsMap)
 HdPluginRendererUniqueHandle
 HdRendererPlugin::CreateRenderer(
     HdSceneIndexBaseRefPtr const &sceneIndex,
-    const HdRendererCreateArgs &rendererCreateArgs)
+    const HdRendererCreateArgsSchema &rendererCreateArgs)
 {
     if (!IsSupported(rendererCreateArgs)) {
+        TF_CODING_ERROR(
+            "Clients are supposed to check HdRendererPlugin::IsSupported(...) "
+            "before calling HdRendererPlugin::CreateRenderer.");
         return nullptr;
     }
 
@@ -118,24 +125,35 @@ HdRendererPlugin::GetDisplayName() const
     return desc.displayName;
 }
 
-bool
-HdRendererPlugin::IsSupported(bool gpuEnabled) const
+HdContainerDataSourceHandle
+HdRendererPlugin::GetSceneIndexCreateArgs() const
 {
-    HdRendererCreateArgs rendererCreateArgs;
-    rendererCreateArgs.gpuEnabled = gpuEnabled;
-    return IsSupported(rendererCreateArgs);
+    return {};
 }
 
 std::unique_ptr<HdRenderer>
 HdRendererPlugin::_CreateRenderer(
     HdSceneIndexBaseRefPtr const &sceneIndex,
-    const HdRendererCreateArgs &rendererCreateArgs)
+    const HdRendererCreateArgsSchema &rendererCreateArgs)
 {
-    TF_CODING_ERROR(
-        "Hydra 2.0 HdRendererPlugin::_CreateRenderer not implemented.");
+    return _CreateRendererFromRenderDelegate(
+        sceneIndex,
+        rendererCreateArgs);
+}
 
-    return nullptr;
+std::unique_ptr<HdRenderer>
+HdRendererPlugin::_CreateRendererFromRenderDelegate(
+    HdSceneIndexBaseRefPtr const &sceneIndex,
+    const HdRendererCreateArgsSchema &rendererCreateArgs)
+{
+    HdPluginRenderDelegateUniqueHandle renderDelegate = CreateDelegate();
+    if (!renderDelegate) {
+        return nullptr;
+    }
+
+    return
+        std::make_unique<HdRenderDelegateAdapterRenderer>(
+            std::move(renderDelegate), sceneIndex, rendererCreateArgs);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE
-

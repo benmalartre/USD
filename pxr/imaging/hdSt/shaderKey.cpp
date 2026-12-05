@@ -264,6 +264,28 @@ HdSt_ShaderKey::GetLineWidth() const
 }
 
 /*virtual*/
+uint32_t
+HdSt_ShaderKey::GetVertexCountFallback() const
+{
+    return 0;
+}
+
+/*virtual*/
+const TfToken
+HdSt_ShaderKey::GetDepthQualifier() const
+{
+    return TfToken();
+}
+
+/*virtual*/
+bool
+HdSt_ShaderKey::UseHardwareClipPlanes() const
+{
+    return true;
+}
+
+
+/*virtual*/
 HdSt_GeometricShader::FvarPatchType 
 HdSt_ShaderKey::GetFvarPatchType() const {
     return HdSt_GeometricShader::FvarPatchType::PATCH_NONE;

@@ -19,6 +19,7 @@ pxr_library(hd
 
     PUBLIC_CLASSES
         aov
+        backPlateSchema
         basisCurves
         basisCurvesSchema
         basisCurvesTopology
@@ -40,6 +41,7 @@ pxr_library(hd
         collectionSchema
         collectionsSchema
         command
+        concatenatedVectorDataSource
         coneSchema
         containerDataSourceEditor
         containerSchema
@@ -61,6 +63,7 @@ pxr_library(hd
         dirtyBitsTranslator
         dirtyList
         displayFilterSchema
+        energyFilterSchema
         drawingCoord
         drawItem
         engine
@@ -91,18 +94,23 @@ pxr_library(hd
         geomSubsetSchema
         imageShader
         imageShaderSchema
+        implicitSurface
         instanceCategoriesSchema
         instancedBySchema
         instanceIndicesSchema
+        instanceProxySchema
         instancer
         instanceRegistry
         instancerTopologySchema
+        instanceProxyViewSceneIndex
+        instancingAwareCollectionExpressionEvaluator
         instanceSchema
         integratorSchema
         lazyContainerDataSource
         legacyDisplayStyleSchema
         legacyGeomSubsetSceneIndex
         legacyPrimSceneIndex
+        legacyRenderControlInterface
         legacyTaskFactory
         legacyTaskSchema
         lensDistortionSchema
@@ -134,6 +142,7 @@ pxr_library(hd
         nurbsPatchSchema
         nurbsPatchTrimCurveSchema
         overlayContainerDataSource
+        particleFieldSchema
         perfLog
         planeSchema
         pluginRenderDelegateUniqueHandle
@@ -141,6 +150,7 @@ pxr_library(hd
         points
         prefixingSceneIndex
         primGather
+        primIdSchema
         primOriginSchema
         primTypeIndex
         primvarSchema
@@ -150,15 +160,20 @@ pxr_library(hd
         renderBufferSchema
         renderCapabilitiesSchema
         renderDelegate
+        renderDelegateAdapterRenderer
+        renderDelegateInfo
         renderer
+        rendererCreateArgsSchema
         rendererPlugin
         rendererPluginHandle
         rendererPluginRegistry
         renderIndex
+        renderIndexAdapterSceneIndex
         renderPass
         renderPassSchema
         renderPassState
         renderProductSchema
+        renderSettingDescriptorSchema
         renderSettings
         renderSettingsSchema
         renderVarSchema
@@ -175,6 +190,7 @@ pxr_library(hd
         sceneGlobalsSchema
         sceneIndex
         sceneIndexAdapterSceneDelegate
+        sceneIndexCreateArgsSchema
         sceneIndexObserver
         sceneIndexPlugin
         sceneIndexPluginRegistry
@@ -184,6 +200,7 @@ pxr_library(hd
         selection
         selectionSchema
         selectionsSchema
+        skinningSettings
         smoothNormals
         sortedIds
         sphereSchema
@@ -210,11 +227,13 @@ pxr_library(hd
         volume
         volumeFieldBindingSchema
         volumeFieldSchema
+        volumeSchema
         vtBufferSource
         xformSchema
 
     PUBLIC_HEADERS
         api.h
+        cachingSampledDataSource.h
         dataSourceTypeDefs.h
         driver.h
         invalidatableContainerDataSource.h
@@ -406,12 +425,6 @@ pxr_build_test(testHdCollectionExpressionEvaluator
         testenv/testHdCollectionExpressionEvaluator.cpp
 )
 
-pxr_install_test_dir(
-    SRC testenv/testHdSortedIds
-    DEST testHdSortedIds
-)
-
-
 pxr_register_test(testHdBufferSourceEmptyVal
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHdBufferSourceEmptyVal"
 )
@@ -462,8 +475,8 @@ pxr_register_test(testHdSceneIndex
 
 pxr_register_test(testHdSortedIds
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHdSortedIds"
-    # XXX Disabling compare for now. testHdSortedId_removeTest.txt differs on Mac and Windows.
-    # DIFF_COMPARE testHdSortedId_populateTest.txt testHdSortedId_singleInsertTest.txt testHdSortedId_multiInsertTest.txt testHdSortedId_removeOnlyElementTest.txt testHdSortedId_removeRangeTest.txt testHdSortedId_removeBatchTest.txt testHdSortedId_removeSortedTest.txt testHdSortedId_removeUnsortedTest.txt testHdSortedId_removeAfterInsertNoSyncTest.txt
+    TESTENV testenv/testHdSortedIds
+    DIFF_COMPARE testHdSortedId_populateTest.txt testHdSortedId_singleInsertTest.txt testHdSortedId_multiInsertTest.txt testHdSortedId_removeOnlyElementTest.txt testHdSortedId_removeRangeTest.txt testHdSortedId_removeBatchTest.txt testHdSortedId_removeSortedTest.txt testHdSortedId_removeUnsortedTest.txt testHdSortedId_removeAfterInsertNoSyncTest.txt
 )
 
 pxr_register_test(testHdTimeSampleArray

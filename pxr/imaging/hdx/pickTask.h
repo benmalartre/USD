@@ -33,6 +33,16 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+#define HDX_PICK_RESOLVE_MODE_TOKENS \
+    (resolveNearestToCamera)         \
+    (resolveNearestToCenter)         \
+    (resolveUnique)                  \
+    (resolveAll)                     \
+    (resolveDeep)
+
+TF_DECLARE_PUBLIC_TOKENS(
+    HdxPickResolveModeTokens, HDX_API, HDX_PICK_RESOLVE_MODE_TOKENS);
+
 #define HDX_PICK_TOKENS              \
     /* Task context */               \
     (pickParams)                     \
@@ -44,14 +54,10 @@ PXR_NAMESPACE_OPEN_SCOPE
     (pickPoints)                     \
     (pickPointsAndInstances)         \
                                      \
-    /* Resolve mode */               \
-    (resolveNearestToCamera)         \
-    (resolveNearestToCenter)         \
-    (resolveUnique)                  \
-    (resolveAll)                     \
-    (resolveDeep)
+    HDX_PICK_RESOLVE_MODE_TOKENS
 
-TF_DECLARE_PUBLIC_TOKENS(HdxPickTokens, HDX_API, HDX_PICK_TOKENS);
+TF_DECLARE_PUBLIC_TOKENS(
+    HdxPickTokens, HDX_API, HDX_PICK_TOKENS);
 
 class HdStRenderBuffer;
 class HdStRenderPassState;
@@ -77,6 +83,8 @@ struct HdxPickHit
 {
     /// delegateID of HdSceneDelegate that provided the picked prim.
     /// Irrelevant for scene indices.
+    ///
+    /// \deprecated
     SdfPath delegateId;
     /// Path computed from scenePath's in primOrigin data source of
     /// picked prim and instancers if provided by scene index.
@@ -84,6 +92,9 @@ struct HdxPickHit
     SdfPath objectId;
     /// Only supported for scene delegates, see HdxPrimOriginInfo for
     /// scene indices.
+    ///
+    /// \deprecated Query terminal scene index for prim and extract instancer
+    /// from HdInstancedBySchema instead.
     SdfPath instancerId;
     int instanceIndex;
     int elementIndex;
@@ -271,6 +282,11 @@ struct HdxPickTaskContextParams
         , depthMaskCallback(nullptr)
         , collection()
         , alphaThreshold(0.0001f)
+        , pointSize(3.0f)
+        , pointSelectedSize(5.0f)
+        , depthBiasEnable(false)
+        , depthBiasConstantFactor(0.0f)
+        , depthBiasSlopeFactor(0.0f)
         , outHits(nullptr)
     {}
 
@@ -285,6 +301,11 @@ struct HdxPickTaskContextParams
     DepthMaskCallback depthMaskCallback;
     HdRprimCollection collection;
     float alphaThreshold;
+    float pointSize;
+    float pointSelectedSize;
+    bool depthBiasEnable;
+    float depthBiasConstantFactor;
+    float depthBiasSlopeFactor;
     HdxPickHitVector *outHits;
 };
 
@@ -368,7 +389,14 @@ private:
     HdStTextureUtils::AlignedBuffer<T>
     _ReadAovBuffer(TfToken const & aovName) const;
 
-    HdRenderBuffer const * _FindAovBuffer(TfToken const & aovName) const;
+    template<typename T>
+    HdStTextureUtils::AlignedBuffer<T>
+    _ReadAovBuffer(TfToken const & aovName,
+                   HdRenderPassAovBindingVector const & bindings) const;
+
+    HdRenderBuffer const * _FindAovBuffer(
+        TfToken const & aovName,
+        HdRenderPassAovBindingVector const & bindings) const;
 
     // Create a shared render pass each for pickables, unpickables, and 
     // items in overlay (which may draw on top even when occluded).
@@ -390,6 +418,7 @@ private:
     size_t _pickableDepthIndex;
     TfToken _depthToken;
     std::unique_ptr<HdStRenderBuffer> _overlayDepthStencilBuffer;
+    std::vector<std::unique_ptr<HdStRenderBuffer>> _overlayAovBuffers;
     HdRenderPassAovBindingVector _overlayAovBindings;
 
     // pick buffer used for deep selection

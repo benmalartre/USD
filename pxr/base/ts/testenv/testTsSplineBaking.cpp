@@ -11,7 +11,6 @@
 #include "pxr/base/ts/raii.h"
 #include "pxr/base/ts/spline.h"
 #include "pxr/base/ts/tsTest_Museum.h"
-#include "pxr/base/ts/tsTest_Museum.h"
 #include "pxr/base/ts/tsTest_TsEvaluator.h"
 
 #include "pxr/base/gf/math.h"
@@ -22,6 +21,9 @@
 #include <fstream>
 
 PXR_NAMESPACE_USING_DIRECTIVE
+
+// Constants for constructing GfInterval objects
+constexpr bool OPEN = false;
 
 std::string FormatKnotMap(const TsKnotMap& knots)
 {
@@ -35,6 +37,22 @@ std::string FormatKnotMap(const TsKnotMap& knots)
 
     return str.str();
 }
+
+// Set the max side of the interval to open if the spline's post extrapolation
+// resolves to value-block. Baked-out knots do not convey interpolations of
+// value block resulting from extrapolation.
+GfInterval
+NormalizeInterval(const TsSpline& spline, const GfInterval& interval)
+{
+    GfInterval normInterval = interval;
+    if (spline.GetPostExtrapolation().mode == TsExtrapValueBlock ||
+        !spline.IsPostExtrapolationValid())
+    {
+        normInterval.SetMax(interval.GetMax(), OPEN);
+    }
+    return normInterval;
+}
+
 
 // Simplify access to the Museum
 class SplineSrc
@@ -51,16 +69,17 @@ public:
         // _names = {"InnerAndExtrapLoops"};
 
         for (const auto& name : _names) {
-            const TsTest_SplineData data = TsTest_Museum::GetDataByName(name);
-
-            // Convert the generic spline data to an actual spline
-            const TsSpline spline = _evaluator.SplineDataToSpline(data);
+            const TsSpline spline = TsTest_Museum::GetSplineByName(
+                name, Ts_GetType<double>());
             const TsKnotMap knots = spline.GetKnots();
             GfInterval knotInterval = knots.GetTimeSpan();
 
+            ARCH_PRAGMA_PUSH
+            ARCH_PRAGMA_DEPRECATED
             if (spline.HasInnerLoops()) {
                 knotInterval |= spline.GetInnerLoopParams().GetLoopedInterval();
             }
+            ARCH_PRAGMA_POP
 
             _splines[name] = spline;
             _timeIntervals[name] = knotInterval;
@@ -80,8 +99,7 @@ public:
     TsSpline Get(const std::string& name,
                  const TfType& valueType = Ts_GetType<double>())
     {
-        const TsTest_SplineData data = TsTest_Museum::GetDataByName(name);
-        return _evaluator.SplineDataToSpline(data, valueType);
+        return TsTest_Museum::GetSplineByName(name, valueType);
     }
 };
 
@@ -118,6 +136,8 @@ public:
     }
 
     // Verify that the splines evaluate equivalently across interval.
+    // This should be kept semantically in sync with
+    // testTsSplineTransforms.cpp's VerifySplineEquivalence.
     bool VerifySplineEquivalence(const std::string& testId,
                                  const std::string& splineId,
                                  const TsSpline& spline1,
@@ -139,8 +159,13 @@ public:
             bool valid1, valid2;
             double v1, v2;
 
-            valid1 = spline1.Eval(t, &v1);
-            valid2 = spline2.Eval(t, &v2);
+            if (i == 100 && interval.IsMaxOpen()) {
+                valid1 = spline1.EvalPreValue(t, &v1);
+                valid2 = spline2.EvalPreValue(t, &v2);
+            } else {
+                valid1 = spline1.Eval(t, &v1);
+                valid2 = spline2.Eval(t, &v2);
+            }
 
             if (!valid1 && !valid2) {
                 // No value from both splines.
@@ -189,6 +214,10 @@ public:
         return result;
     }
 
+    // Inner looping has been deprecated. Turn off deprecation warnings for the
+    // next two tests.
+    ARCH_PRAGMA_PUSH
+    ARCH_PRAGMA_DEPRECATED
     bool TestBakeInnerLoops()
     {
         // These variables are used by TEST_ASSERT
@@ -244,7 +273,9 @@ public:
                                             knots2.GetTimeSpan();
                 if (!VerifySplineEquivalence(testId, splineId,
                                              spline1, spline2,
-                                             verifyInterval,
+                                             NormalizeInterval(
+                                                spline1,
+                                                verifyInterval),
                                              epsilons[valueType]))
                 {
                     // Error message has already been reported.
@@ -317,7 +348,9 @@ public:
                                             bakedKnots.GetTimeSpan();
                 if (!VerifySplineEquivalence(testId, splineId,
                                              spline1, spline3,
-                                             verifyInterval,
+                                             NormalizeInterval(
+                                                spline1,
+                                                verifyInterval),
                                              epsilons[valueType]))
                 {
                     // Error message has already been reported.
@@ -328,6 +361,7 @@ public:
 
         return result;
     }
+    ARCH_PRAGMA_POP
 
     bool TestGetKnotsWithLoopsBaked()
     {
@@ -382,15 +416,21 @@ public:
 
                 if (!VerifySplineEquivalence(testId, splineId,
                                              spline1, shortSpline,
-                                             shortInterval,
+                                             NormalizeInterval(
+                                                spline1,
+                                                shortInterval),
                                              epsilons[valueType])
                     || !VerifySplineEquivalence(testId, splineId,
                                                 spline1, mediumSpline,
-                                                interval,
+                                                NormalizeInterval(
+                                                    spline1,
+                                                    interval),
                                                 epsilons[valueType])
                     || !VerifySplineEquivalence(testId, splineId,
                                                 spline1, longSpline,
-                                                longInterval,
+                                                NormalizeInterval(
+                                                    spline1,
+                                                    longInterval),
                                                 epsilons[valueType]))
                 {
                     // Error message has already been reported.

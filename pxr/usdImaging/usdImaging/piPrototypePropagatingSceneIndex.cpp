@@ -21,6 +21,8 @@
 #include "pxr/base/tf/envSetting.h"
 #include "pxr/base/tf/stringUtils.h"
 
+#include <algorithm>
+
 PXR_NAMESPACE_OPEN_SCOPE
 
 TF_DEFINE_ENV_SETTING(USDIMAGING_SHOW_POINT_PROTOTYPE_SCENE_INDICES, false,
@@ -117,7 +119,7 @@ private:
     _PropagatedPrototypesSourceHandle _GetOrCreateDataSource(
         const SdfPath &prototype);
 };
-    
+
 _PropagatedPrototypesSourceHandle
 _UsdPrimInfoSceneIndex::_GetDataSource(
     const SdfPath &prototype)
@@ -159,7 +161,7 @@ _UsdPrimInfoSceneIndex::_GetOrCreateDataSource(
         return _CreateDataSource(prototype);
     }
 }
-    
+
 void
 _UsdPrimInfoSceneIndex::AddPropagatedPrototype(
     const SdfPath &prototype,
@@ -192,8 +194,9 @@ _UsdPrimInfoSceneIndex::RemovePropagatedPrototype(
     }
 }
 
-struct _Context
+class _Context
 {
+public:
     _Context(
         HdSceneIndexBaseRefPtr const &inputSceneIndex)
       : inputSceneIndex(inputSceneIndex)
@@ -207,6 +210,36 @@ struct _Context
             usdPrimInfoSceneIndex, SdfPath::AbsoluteRootPath());
     }
 
+    void AddInputScene(
+        const HdSceneIndexBaseRefPtr& scene,
+        const SdfPath& sceneRoot)
+    {
+        if (_batchDepth == 0) {
+            mergingSceneIndex->AddInputScene(scene, sceneRoot);
+            return;
+        }
+        _pendingInserts.push_back({ scene, sceneRoot });
+    }
+
+    void RemoveInputScene(const HdSceneIndexBaseRefPtr& scene)
+    {
+        if (_batchDepth == 0) {
+            mergingSceneIndex->RemoveInputScene(scene);
+            return;
+        }
+
+        const auto it = std::find_if(
+            _pendingInserts.begin(), _pendingInserts.end(),
+            [&scene](const HdMergingSceneIndex::InputScene& inputScene) {
+                return inputScene.scene == scene;
+            });
+        if (it != _pendingInserts.end()) {
+            _pendingInserts.erase(it);
+            return;
+        }
+        _pendingRemovals.push_back(scene);
+    }
+
     HdSceneIndexBaseRefPtr const inputSceneIndex;
     /// Scene index used to override the instancerTopology::prototypes
     /// data sources of instancers to account for the re-rooting.
@@ -216,6 +249,47 @@ struct _Context
     _UsdPrimInfoSceneIndexRefPtr const usdPrimInfoSceneIndex;
     /// Our "output" scene index.
     HdMergingSceneIndexRefPtr const mergingSceneIndex;
+
+    class BatchScope
+    {
+    public:
+        explicit BatchScope(const _ContextSharedPtr& context)
+          : _context(context)
+        {
+            if (_context) {
+                ++_context->_batchDepth;
+            }
+        }
+
+        ~BatchScope()
+        {
+            if (_context && --_context->_batchDepth == 0) {
+                _context->_FlushInputScenes();
+            }
+        }
+
+        BatchScope(const BatchScope&) = delete;
+        BatchScope& operator=(const BatchScope&) = delete;
+    private:
+        _ContextSharedPtr _context;
+    };
+
+private:
+    void _FlushInputScenes()
+    {
+        if (!_pendingRemovals.empty()) {
+            mergingSceneIndex->RemoveInputScenes(_pendingRemovals);
+            _pendingRemovals.clear();
+        }
+        if (!_pendingInserts.empty()) {
+            mergingSceneIndex->InsertInputScenes(_pendingInserts);
+            _pendingInserts.clear();
+        }
+    }
+
+    size_t _batchDepth = 0;
+    std::vector<HdMergingSceneIndex::InputScene> _pendingInserts;
+    std::vector<HdSceneIndexBaseRefPtr> _pendingRemovals;
 };
 
 /// \class _InstancerObserver
@@ -243,7 +317,8 @@ public:
         _ContextSharedPtr const &context,
         const SdfPath &instancer,
         const SdfPath &prototype,
-        const SdfPath &propagatedPrototype);
+        const SdfPath &propagatedPrototype,
+        const SdfPathSet &ancestorPrototypes);
 
     ~_InstancerObserver();
 
@@ -293,9 +368,22 @@ private:
     void _Populate();
 
     _ContextSharedPtr const _context;
-    
+
     const SdfPath _prototype;
     const SdfPath _propagatedPrototype;
+
+    // Prototype paths of ancestor _InstancerObservers, used to detect
+    // recursive prototypes.  These are ancestors in the sense of being
+    // previously-seen prototypes, but not necessarily namespace path
+    // prefixes.  For example, there may be co-recursive cycles:
+    //
+    //   </PrototypeA/InstancerOfPrototypeB>
+    //   </PrototypeB/InstancerOfPrototypeA>
+    //
+    // This possibility is a consequence of UsdGeomPointInstancer's
+    // ability to use prototypes outside the scope of the instancer.
+    //
+    const SdfPathSet _ancestorPrototypes;
 
     HdSceneIndexBaseRefPtr const _prototypeSceneIndex;
     HdSceneIndexBaseRefPtr const _rerootingSceneIndex;
@@ -322,7 +410,8 @@ _InstancerObserver::_InstancerObserver(_ContextSharedPtr const &context)
       context,
       /* instancer = */ SdfPath(),
       /* prototype = */ SdfPath::AbsoluteRootPath(),
-      /* propagatedPrototype = */ SdfPath::AbsoluteRootPath())
+      /* propagatedPrototype = */ SdfPath::AbsoluteRootPath(),
+      /* ancestorPrototypes = */ SdfPathSet())
 {
 }
 
@@ -330,10 +419,12 @@ _InstancerObserver::_InstancerObserver(
         _ContextSharedPtr const &context,
         const SdfPath &instancer,
         const SdfPath &prototype,
-        const SdfPath &propagatedPrototype)
+        const SdfPath &propagatedPrototype,
+        const SdfPathSet &ancestorPrototypes)
   : _context(context)
   , _prototype(prototype)
   , _propagatedPrototype(propagatedPrototype)
+  , _ancestorPrototypes(ancestorPrototypes)
   , _prototypeSceneIndex(
       UsdImaging_PiPrototypeSceneIndex::New(
           // Isolate the prototype
@@ -346,8 +437,8 @@ _InstancerObserver::_InstancerObserver(
       _RerootingSceneIndex(
           _prototypeSceneIndex,
           prototype, propagatedPrototype))
-{    
-    _context->mergingSceneIndex->AddInputScene(
+{
+    _context->AddInputScene(
         _rerootingSceneIndex,
         propagatedPrototype);
 
@@ -365,7 +456,7 @@ _InstancerObserver::~_InstancerObserver()
     if (!_subinstancerObservers.empty()) {
         HdSceneIndexObserver::RemovedPrimEntries removedInstancers;
         removedInstancers.reserve(_subinstancerObservers.size());
-        
+
         for (const auto &instancerAndObserver : _subinstancerObservers) {
             const SdfPath &instancer = instancerAndObserver.first;
             removedInstancers.emplace_back(_RerootedPath(instancer));
@@ -377,7 +468,7 @@ _InstancerObserver::~_InstancerObserver()
     }
     // We remove the scene indices in the order opposite to how we
     // added them.
-    _context->mergingSceneIndex->RemoveInputScene(_rerootingSceneIndex);
+    _context->RemoveInputScene(_rerootingSceneIndex);
 }
 
 SdfPath
@@ -404,9 +495,14 @@ _InstancerObserver::_InstancerHash(const SdfPath &instancer) const
     // re-rooted path of this prototype contains the instancer hash, so we
     // actually compute a chain of hashes if we have nested point instancers.
     //
+    // We use a hash of the path string representation, rather than the
+    // SdfPath instance, in order to provide a stable result run-to-run.
+    // Note that SdfPath's hash method uses the memory address of the
+    // heap allocated path node, which will vary.
+    const size_t h = TfHash::Combine(
+        instancer.GetString(),
+        _propagatedPrototype.GetString());
 
-    const size_t h = TfHash::Combine(instancer, _propagatedPrototype);
-    
     return TfToken(TfStringPrintf("ForInstancer%zx", h));
 }
 
@@ -421,7 +517,7 @@ _InstancerTopology(const VtArray<SdfPath> &prototypes)
                     HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(
                         prototypes))
                 .Build());
-    
+
 }
 
 void
@@ -451,20 +547,39 @@ _InstancerObserver::_UpdateInstancerPrototypes(
         }
     }
 
+    // Record this prototype as having been visited, for purposes
+    // of cycle detection.
+    SdfPathSet ancestorPrototypes = _ancestorPrototypes;
+    ancestorPrototypes.insert(_prototype);
+
     // Compute the re-rooted paths for the instancer's prototypes.
     // Add a _InstancerObserver for the re-rooted path if there wasn't a _InstancerObserver
     // already.
     VtArray<SdfPath> propagatedPrototypes;
     propagatedPrototypes.reserve(prototypes.size());
     for (const SdfPath &prototype : prototypes) {
+        if (instancer.HasPrefix(prototype) || _ancestorPrototypes.count(prototype)) {
+            // In the case of cycles, we create the _InstancerObserver but
+            // do not populate the prototype.  This case is exercised by
+            // the pi_cycles.usda case in testUsdImagingGLPointInstancer.
+            TF_WARN(
+                "Cycle detected in point instancer prototype propagation: "
+                "prototype <%s> contains a point instancer <%s> using "
+                "itself as a prototype.  Skipping to avoid infinite "
+                "recursion.",
+                prototype.GetText(),
+                instancer.GetText());
+            continue;
+        }
         const SdfPath propagatedPrototype =
             prototype.AppendChild(instancerHash);
         propagatedPrototypes.push_back(propagatedPrototype);
-        _InstancerObserverUniquePtr &observer = 
+        _InstancerObserverUniquePtr &observer =
             (*prototypeToInstancerObserver)[prototype];
         if (!observer) {
             observer = std::make_unique<_InstancerObserver>(
-                _context, rerootedInstancer, prototype, propagatedPrototype);
+                _context, rerootedInstancer, prototype, propagatedPrototype,
+                ancestorPrototypes);
             _context->usdPrimInfoSceneIndex->AddPropagatedPrototype(
                 prototype, instancerHash, propagatedPrototype);
         }
@@ -544,7 +659,7 @@ _InstancerObserver::PrimsAdded(const HdSceneIndexBase &sender,
                     const AddedPrimEntries &entries)
 {
     TRACE_FUNCTION();
-
+    _Context::BatchScope batch(_context);
     for (const AddedPrimEntry &entry : entries) {
         const SdfPath &path = entry.primPath;
         if (entry.primType == HdPrimTypeTokens->instancer) {
@@ -573,7 +688,7 @@ _InstancerObserver::PrimsDirtied(const HdSceneIndexBase &sender,
     static const HdDataSourceLocator locator =
         HdInstancerTopologySchema::GetDefaultLocator().Append(
             HdInstancerTopologySchemaTokens->prototypes);
-
+    _Context::BatchScope batch(_context);
     for (const DirtiedPrimEntry &entry : entries) {
         const SdfPath &path = entry.primPath;
         if (!entry.dirtyLocators.Contains(locator)) {
@@ -598,7 +713,7 @@ _InstancerObserver::PrimsRemoved(const HdSceneIndexBase &sender,
     }
 
     HdSceneIndexObserver::RemovedPrimEntries removedInstancers;
-
+    _Context::BatchScope batch(_context);
     for (const RemovedPrimEntry &entry : entries) {
         const SdfPath &path = entry.primPath;
         // Find all instancers that are namespace descendants of
@@ -644,6 +759,13 @@ UsdImagingPiPrototypePropagatingSceneIndex(
   , _mergingSceneIndexObserver(this)
   , _instancerObserver(std::make_unique<_InstancerObserver>(_context))
 {
+}
+
+UsdImagingPiPrototypePropagatingSceneIndex::
+~UsdImagingPiPrototypePropagatingSceneIndex()
+{
+    _Context::BatchScope batch(_context);
+    _instancerObserver.reset();
 }
 
 std::vector<HdSceneIndexBaseRefPtr>

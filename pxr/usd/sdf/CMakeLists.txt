@@ -35,6 +35,7 @@ pxr_library(sdf
         declareSpec
         fileFormat
         fileVersion
+        globPattern
         identity
         layer
         layerOffset
@@ -46,7 +47,6 @@ pxr_library(sdf
         listEditorProxy
         listOp
         mapEditProxy
-        mapEditor
         namespaceEdit
         notice
         opaqueValue
@@ -101,6 +101,7 @@ pxr_library(sdf
     PUBLIC_HEADERS
         api.h
         accessorHelpers.h
+        composeTimeSampleSeries.h
         layerHints.h
         pathPatternParser.h
         predicateExpressionParser.h
@@ -148,7 +149,6 @@ pxr_library(sdf
         wrapArrayAssetPath.cpp
         wrapArrayPath.cpp
         wrapArrayPathExpression.cpp
-        wrapArrayTimeCode.cpp
         wrapAssetPath.cpp
         wrapAttributeSpec.cpp
         wrapChangeBlock.cpp
@@ -176,7 +176,6 @@ pxr_library(sdf
         wrapSpec.cpp
         wrapVariableExpression.cpp
         wrapVariableExpressionAST.cpp
-        wrapTimeCode.cpp
         wrapTypes.cpp
         wrapUsdFileFormat.cpp
         wrapValueTypeName.cpp
@@ -209,6 +208,7 @@ pxr_test_scripts(
     testenv/testSdfFileFormat.py
     testenv/testSdfLayer.py
     testenv/testSdfLayerMuting.py
+    testenv/testSdfLayerOffset.py
     testenv/testSdfLegacyFileFormat.py
     testenv/testSdfListOp.py
     testenv/testSdfParsing.py
@@ -224,7 +224,6 @@ pxr_test_scripts(
     testenv/testSdfSpecHash.py
     testenv/testSdfSplineVersioning.py
     testenv/testSdfTargetFileFormat.py
-    testenv/testSdfTimeCode.py
     testenv/testSdfTypes.py
     testenv/testSdfVariableExpression.py
     testenv/testSdfVariableExpressionAST.py
@@ -233,7 +232,7 @@ pxr_test_scripts(
     testenv/testSdfZipFileLimits.py
 )
 
-pxr_build_test_shared_lib(TestSdfFileFormatCapabilities
+pxr_build_test_plugin(TestSdfFileFormatCapabilities
     INSTALL_PREFIX SdfPlugins
     LIBRARIES
         sdf
@@ -243,7 +242,7 @@ pxr_build_test_shared_lib(TestSdfFileFormatCapabilities
         testenv/TestSdfFileFormatCapabilities.cpp
 )
 
-pxr_build_test_shared_lib(TestSdfLayerExceptionHandling
+pxr_build_test_plugin(TestSdfLayerExceptionHandling
     INSTALL_PREFIX SdfPlugins
     LIBRARIES
         sdf
@@ -253,7 +252,7 @@ pxr_build_test_shared_lib(TestSdfLayerExceptionHandling
         testenv/TestSdfLayerExceptionHandling.cpp
 )
 
-pxr_build_test_shared_lib(TestSdfNoAssetFileFormat
+pxr_build_test_plugin(TestSdfNoAssetFileFormat
     INSTALL_PREFIX SdfPlugins
     LIBRARIES
         sdf
@@ -263,7 +262,7 @@ pxr_build_test_shared_lib(TestSdfNoAssetFileFormat
         testenv/TestSdfNoAssetFileFormat.cpp
 )
 
-pxr_build_test_shared_lib(TestSdfStreamingFileFormat
+pxr_build_test_plugin(TestSdfStreamingFileFormat
     INSTALL_PREFIX SdfPlugins
     LIBRARIES
         sdf
@@ -273,7 +272,7 @@ pxr_build_test_shared_lib(TestSdfStreamingFileFormat
         testenv/TestSdfStreamingFileFormat.cpp
 )
 
-pxr_build_test_shared_lib(TestSdfTargetFileFormat
+pxr_build_test_plugin(TestSdfTargetFileFormat
     INSTALL_PREFIX SdfPlugins
     LIBRARIES
         sdf
@@ -283,7 +282,7 @@ pxr_build_test_shared_lib(TestSdfTargetFileFormat
         testenv/TestSdfTargetFileFormat.cpp
 )
 
-pxr_build_test_shared_lib(TestSdfResolver
+pxr_build_test_plugin(TestSdfResolver
     INSTALL_PREFIX SdfPlugins
     LIBRARIES
         ar
@@ -317,6 +316,22 @@ pxr_build_test(testSdfBooleanExpression
         testenv/testSdfBooleanExpression.cpp
 )
 
+pxr_build_test(testSdfDictionaryAuthoring
+    LIBRARIES
+        sdf
+        tf
+        vt
+    CPPFILES
+        testenv/testSdfDictionaryAuthoring.cpp
+)
+
+pxr_build_test(testSdfGlobPattern
+    LIBRARIES
+        sdf
+    CPPFILES
+        testenv/testSdfGlobPattern.cpp
+)
+      
 pxr_build_test(testSdfHardToReach
     LIBRARIES
         sdf
@@ -461,59 +476,20 @@ pxr_build_test(testSdfUsdcInvalidPrimChildren
         testenv/testSdfUsdcInvalidPrimChildren.cpp
 )
 
-pxr_install_test_dir(
-    SRC testenv/testSdfBatchNamespaceEdit.testenv
-    DEST testSdfBatchNamespaceEdit/testSdfBatchNamespaceEdit.testenv
+pxr_build_test(testSdfUsdcMalformed
+    LIBRARIES
+        tf
+        sdf
+    CPPFILES
+        testenv/testSdfUsdcMalformed.cpp
 )
 
-pxr_install_test_dir(
-    SRC testenv/testSdfCustomLayerData.testenv
-    DEST testSdfCustomLayerData/testSdfCustomLayerData.testenv
-)
-
-pxr_install_test_dir(
-    SRC testenv/testSdfLayerHints.testenv
-    DEST testSdfLayerHints/testSdfLayerHints.testenv
-)
-
-pxr_install_test_dir(
-    SRC testenv/testSdfLayerMuting.testenv
-    DEST testSdfLayerMuting/testSdfLayerMuting.testenv
-)
-
-pxr_install_test_dir(
-    SRC testenv/testSdfMetaDataPlugInfo.testenv
-    DEST testSdfMetaDataPlugInfo/testSdfMetaDataPlugInfo.testenv
-)
-
-pxr_install_test_dir(
-    SRC testenv/testSdfParsing.testenv
-    DEST testSdfParsing/testSdfParsing.testenv
-)
-
-pxr_install_test_dir(
-    SRC testenv/testSdfTargetFileFormat.testenv
-    DEST testSdfTargetFileFormat
-)
-
-pxr_install_test_dir(
-    SRC testenv/testSdfZipFile.testenv
-    DEST testSdfZipFile
-)
-
-pxr_install_test_dir(
-    SRC testenv/testSdfZipFile.testenv
-    DEST testSdfZipFile_CPP
-)
-
-pxr_install_test_dir(
-    SRC testenv/testSdfUsdzResolver
-    DEST testSdfUsdzResolver
-)
-    
-pxr_install_test_dir(
-    SRC testenv/testSdfUsdcInvalidPrimChildren.testenv
-    DEST testSdfUsdcInvalidPrimChildren
+pxr_build_test(testSdfUsdcVersioning
+    LIBRARIES
+        tf
+        sdf
+    CPPFILES
+        testenv/testSdfUsdcVersioning.cpp
 )
 
 pxr_register_test(testSdfAbstractData_Cpp
@@ -542,6 +518,8 @@ pxr_register_test(testSdfAttributeBlocking_Cpp
 pxr_register_test(testSdfBatchNamespaceEdit
     PYTHON
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfBatchNamespaceEdit"
+    TESTENV testenv/testSdfBatchNamespaceEdit.testenv
+    TESTENV_DEST testSdfBatchNamespaceEdit/testSdfBatchNamespaceEdit.testenv
 )
 
 pxr_register_test(testSdfBooleanExpression
@@ -556,6 +534,8 @@ pxr_register_test(testSdfCopyUtils
 pxr_register_test(testSdfCustomLayerData
     PYTHON
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfCustomLayerData"
+    TESTENV testenv/testSdfCustomLayerData.testenv
+    TESTENV_DEST testSdfCustomLayerData/testSdfCustomLayerData.testenv
 )
 
 pxr_register_test(testSdfDetachedLayer
@@ -579,6 +559,14 @@ pxr_register_test(testSdfDetachedLayerEnvVar2
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfDetachedLayer"
 )
 
+pxr_register_test(testSdfDictionaryAuthoring
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfDictionaryAuthoring"
+)
+
+pxr_register_test(testSdfGlobPattern
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfGlobPattern"
+)
+  
 pxr_register_test(testSdfHardToReach
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfHardToReach"
 )
@@ -605,11 +593,20 @@ pxr_register_test(testSdfLayer
 
 pxr_register_test(testSdfLayerHints
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfLayerHints"
+    TESTENV testenv/testSdfLayerHints.testenv
+    TESTENV_DEST testSdfLayerHints/testSdfLayerHints.testenv
 )
 
 pxr_register_test(testSdfLayerMuting
     PYTHON
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfLayerMuting"
+    TESTENV testenv/testSdfLayerMuting.testenv
+    TESTENV_DEST testSdfLayerMuting/testSdfLayerMuting.testenv
+)
+
+pxr_register_test(testSdfLayerOffset
+    PYTHON
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfLayerOffset"
 )
 
 pxr_register_test(testSdfLegacyFileFormat
@@ -633,6 +630,8 @@ pxr_register_test(testSdfListOp
 
 pxr_register_test(testSdfMetaDataPlugInfo
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfMetaDataPlugInfo"
+    TESTENV testenv/testSdfMetaDataPlugInfo.testenv
+    TESTENV_DEST testSdfMetaDataPlugInfo/testSdfMetaDataPlugInfo.testenv
 )
 
 pxr_register_test(testSdfPathExpression
@@ -652,6 +651,8 @@ pxr_register_test(testSdfPathExpressionArray
 pxr_register_test(testSdfParsing
     PYTHON
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfParsing"
+    TESTENV testenv/testSdfParsing.testenv
+    TESTENV_DEST testSdfParsing/testSdfParsing.testenv
 )
 
 pxr_register_test(testSdfPath
@@ -719,20 +720,17 @@ pxr_register_test(testSdfSplineVersioning
 pxr_register_test(testSdfTargetFileFormat
     PYTHON
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfTargetFileFormat"
+    TESTENV testenv/testSdfTargetFileFormat.testenv
 )
 pxr_register_test(testSdfTextFile
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfTextFile"
     EXPECTED_RETURN_CODE 0
 )
-pxr_register_test(testSdfTextFile_1.1
+pxr_register_test(testSdfTextFile_1_1
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfTextFile"
     EXPECTED_RETURN_CODE 0
     ENV
         USD_WRITE_NEW_USDA_FILES_AS_VERSION=1.1
-)
-pxr_register_test(testSdfTimeCode
-    PYTHON
-    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfTimeCode"
 )
 pxr_register_test(testSdfTypes
     PYTHON
@@ -741,6 +739,7 @@ pxr_register_test(testSdfTypes
 pxr_register_test(testSdfZipFile
     PYTHON
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfZipFile"
+    TESTENV testenv/testSdfZipFile.testenv
     EXPECTED_RETURN_CODE 0
 )
 pxr_register_test(testSdfZipFileLimits
@@ -749,13 +748,16 @@ pxr_register_test(testSdfZipFileLimits
     EXPECTED_RETURN_CODE 0
     ENV 
         SDF_MAX_ZIPFILE_SIZE=195
+        SDF_MAX_ZIPFILE_ENTRY_SIZE=64
 )
 pxr_register_test(testSdfZipFile_CPP
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfZipFile_CPP"
+    TESTENV testenv/testSdfZipFile.testenv
     EXPECTED_RETURN_CODE 0
 )
 pxr_register_test(testSdfUsdzResolver
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfUsdzResolver"
+    TESTENV testenv/testSdfUsdzResolver
     EXPECTED_RETURN_CODE 0
 )
 pxr_register_test(testSdfVariableExpression
@@ -778,5 +780,46 @@ pxr_register_test(testSdfVariants
 )
 pxr_register_test(testSdfUsdcInvalidPrimChildren
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfUsdcInvalidPrimChildren"
+    TESTENV testenv/testSdfUsdcInvalidPrimChildren.testenv
     EXPECTED_RETURN_CODE 0
 )
+
+# These tests currently fail on emscripten builds due to errors like:
+#
+# RuntimeError: unreachable
+#    at wasm://wasm/01aa408e:wasm-function[12112]:0x57e216
+#    at invoke_viiii (/home/runner/work/OpenUSD/OpenUSD/USDinst/tests/testSdfUsdcMalformed:1:99601)
+#    ...
+if (NOT EMSCRIPTEN)
+    pxr_register_test(testSdfUsdcMalformed
+        COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfUsdcMalformed"
+        TESTENV testenv/testSdfUsdcMalformed
+        EXPECTED_RETURN_CODE 0
+    )
+    pxr_register_test(testSdfUsdcMalformed_PREAD
+        COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfUsdcMalformed"
+        TESTENV testenv/testSdfUsdcMalformed
+        EXPECTED_RETURN_CODE 0
+        ENV 
+            USDC_USE_PREAD=1
+    )
+    pxr_register_test(testSdfUsdcMalformed_ASSET
+        COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfUsdcMalformed"
+        TESTENV testenv/testSdfUsdcMalformed
+        EXPECTED_RETURN_CODE 0
+        ENV 
+            USDC_USE_ASSET=1
+    )
+endif()
+
+# This test is disabled for emscripten builds because it depends on
+# environment variables, which are currently unsupported in that configuration.
+if (NOT EMSCRIPTEN)
+    pxr_register_test(testSdfUsdcVersioning
+        COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfUsdcVersioning"
+        TESTENV testenv/testSdfUsdcVersioning
+        EXPECTED_RETURN_CODE 0
+        ENV 
+            PXR_USDC_EMIT_DEPRECATION_WARNINGS=1
+    )
+endif()

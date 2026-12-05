@@ -10,6 +10,7 @@
 #include "pxr/pxr.h"
 
 #include "pxr/exec/execUsd/api.h"
+#include "pxr/exec/execUsd/valueOverride.h"
 
 #include "pxr/base/tf/bits.h"
 #include "pxr/exec/exec/request.h"
@@ -39,6 +40,11 @@ public:
 
     ~ExecUsd_RequestImpl();
 
+    /// Returns false if any value key in the request has expired.
+    bool IsValid() const {
+        return _isValid;
+    }
+
     /// Returns per-index expiration state.
     const TfBits &GetExpiredIndices() const {
         return _expired;
@@ -53,6 +59,12 @@ public:
     /// Computes the value keys in the request.
     ExecUsdCacheView Compute();
 
+    /// Computes the value keys in the request in the presence of the provided
+    /// \p valueOverrides.
+    ///
+    ExecUsdCacheView ComputeWithOverrides(
+        ExecUsdValueOverrideVector &&valueOverrides);
+
     /// Expires the request based on providers that have become invalid.
     void ExpireInvalidIndices();
 
@@ -66,6 +78,7 @@ public:
 private:
     std::vector<ExecUsdValueKey> _valueKeys;
     TfBits _expired;
+    bool _isValid;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

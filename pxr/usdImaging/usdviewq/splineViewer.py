@@ -51,7 +51,7 @@ class SplineViewer(QtWidgets.QWidget):
         self.attr = None
         if attr:
             self.setWindowTitle(f"Spline Viewer: {attr.GetPath()}")
-            self.setWindowFlags(QtCore.Qt.Window)
+            self.setWindowFlags(QtCore.Qt.WindowType.Window)
             self.SetAttribute(attr, currentFrame)
     
     def SetAttribute(self, attr, frame):
@@ -123,10 +123,7 @@ class SplineViewer(QtWidgets.QWidget):
             return False
 
         # Check if the value source is a spline
-        if attr.GetResolveInfo().GetSource() != Usd.ResolveInfoSourceSpline:
-            return False
-
-        return True
+        return attr.HasSpline()
 
     def Clear(self):
         """
@@ -157,21 +154,21 @@ class SplineViewer(QtWidgets.QWidget):
             t = knot.GetTime()
 
             if self.startTime <= t:
-                pv = knot.GetPreValue()
+                pv = float(knot.GetPreValue())
                 values.append(pv)
                 # Only include tangents if we would draw them
                 if prevCurve:
                     values.append(
-                        pv - knot.GetPreTanWidth() * knot.GetPreTanSlope())
+                        pv - knot.GetPreTanWidth() * float(knot.GetPreTanSlope()))
 
             if t <= self.endTime:
-                v = knot.GetValue()
+                v = float(knot.GetValue())
                 values.append(v)
                 prevCurve = (knot.GetNextInterpolation() == Ts.InterpCurve)
                 # Only include tangents if we would draw them
                 if prevCurve and knot != self.knots[-1]:
                     values.append(
-                        v + knot.GetPostTanWidth() * knot.GetPostTanSlope())
+                        v + knot.GetPostTanWidth() * float(knot.GetPostTanSlope()))
 
         if not values:
             return None
@@ -263,7 +260,7 @@ class SplineViewer(QtWidgets.QWidget):
 
     def _drawGrid(self, painter):
         gridPen = QtGui.QPen(self.GRID_COLOR)
-        gridPen.setStyle(QtCore.Qt.DotLine)
+        gridPen.setStyle(QtCore.Qt.PenStyle.DotLine)
         painter.setPen(gridPen)
 
         dx = self.dx / self.numTicks
@@ -352,22 +349,22 @@ class SplineViewer(QtWidgets.QWidget):
 
             for knot in self.knots:
                 t = knot.GetTime()
-                v = knot.GetValue()
+                v = float(knot.GetValue())
                 valuePoint = self.xform.map(QtCore.QPointF(t, v))
 
                 dualValued = knot.IsDualValued()
                 if dualValued:
-                    pv = knot.GetPreValue()
+                    pv = float(knot.GetPreValue())
                     preValuePoint = self.xform.map(QtCore.QPointF(t, pv))
                 else:
                     pv = v
                     preValuePoint = valuePoint
 
                 preTanWidth = knot.GetPreTanWidth()
-                preTanSlope = knot.GetPreTanSlope()
+                preTanSlope = float(knot.GetPreTanSlope())
 
                 postTanWidth = knot.GetPostTanWidth()
-                postTanSlope = knot.GetPostTanSlope()
+                postTanSlope = float(knot.GetPostTanSlope())
 
                 # preTanPoint is relative to preValuePoint
                 preTanPoint = self.xform.map(
@@ -418,7 +415,7 @@ class SplineViewer(QtWidgets.QWidget):
 
     def _drawSpline(self, painter):
         splinePen = QtGui.QPen(self.SPLINE_COLOR, 2)
-        splineBrush = QtGui.QBrush(QtCore.Qt.NoBrush)
+        splineBrush = QtGui.QBrush(QtCore.Qt.BrushStyle.NoBrush)
 
         painter.setPen(splinePen)
         painter.setBrush(splineBrush)
@@ -431,6 +428,8 @@ class SplineViewer(QtWidgets.QWidget):
             return
         height = self.height()
         cv = self.attr.Get(self.currentFrame)
+        if cv is not None:
+            cv = float(cv)
         cf = self.currentFrame.GetValue()
         px = self.xform.map(QtCore.QPointF(cf, self.minY)).x()
         pen = QtGui.QPen(self.PLAYHEAD_COLOR, 2)
@@ -442,7 +441,7 @@ class SplineViewer(QtWidgets.QWidget):
             painter.drawEllipse(point, radius, radius)
             # draw a light hairline from this point to the y-axis
             dashedLinePen = QtGui.QPen(self.PLAYHEAD_COLOR, 1)
-            dashedLinePen.setStyle(QtCore.Qt.DashLine)
+            dashedLinePen.setStyle(QtCore.Qt.PenStyle.DashLine)
             painter.setPen(dashedLinePen)
             painter.drawLine(point.x(), point.y(), self.leftMargin, point.y())
             # Do I need to reset the pen for the text?
@@ -475,7 +474,7 @@ class SplineViewer(QtWidgets.QWidget):
             return
 
         painter = QtGui.QPainter(self)
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
 
         # Draw background
         painter.fillRect(self.rect(), self.BACKGROUND_COLOR)

@@ -55,11 +55,23 @@ public:
             return HdRetainedTypedSampledDataSource<bool>::New(true);
         }
         if (name == HdTokens->materialSyncMode) {
+            // XXX: This branch is functionally identical to the else branch
+            // below. Maintained separate because materialSyncMode is a known
+            // light schema member. Also note that UsdLux declares
+            // materialSyncMode as `uniform` and, strictly speaking, should
+            // never be time-varying. However, time-varying values survive so
+            // long as USD_VALIDATE_VARIABILITY isn't enabled. Allowing this
+            // parameter to be time-varying is useful for testing purposes; if
+            // production demands require time-varying materialSyncMode, UsdLux
+            // schema will need to be updated to drop `uniform` from the
+            // declaration.
             if (UsdAttribute attr = _lightApi.GetMaterialSyncModeAttr()) {
-                TfToken v;
-                if (attr.Get(&v)) {
-                    return HdRetainedTypedSampledDataSource<TfToken>::New(v);
-                }
+                return UsdImagingDataSourceAttributeNew(
+                    attr,
+                    _stageGlobals,
+                    _lightApi.GetPrim().GetPath(),
+                    HdLightSchema::GetDefaultLocator().Append(
+                        HdTokens->materialSyncMode));
             }
         } else {
 
@@ -101,9 +113,9 @@ private:
     _LightDataSource(
         const UsdLuxLightAPI &lightApi,
         const UsdImagingDataSourceStageGlobals &stageGlobals)
-    : _lightApi(lightApi)
-    , _stageGlobals(stageGlobals)
-    {}
+      : _lightApi(lightApi)
+      , _stageGlobals(stageGlobals)
+    { }
 
     UsdLuxLightAPI _lightApi;
     const UsdImagingDataSourceStageGlobals &_stageGlobals;

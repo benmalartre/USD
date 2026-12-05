@@ -33,6 +33,7 @@
 #include "pxr/usd/sdf/path.h"
 
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -331,7 +332,7 @@ struct Exec_ComputationBuilderComputationValueSpecifier
     ///     // Register a prim computation that returns the value of another
     ///     // prim computation, using a non-default input name.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<double>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> double {
     ///             const double *const valuePtr =
     ///                 ctx.GetInputValuePtr<double>(_tokens->myInputName);
     ///             return valuePtr ? *valuePtr : 0.0;
@@ -363,7 +364,7 @@ struct Exec_ComputationBuilderComputationValueSpecifier
     ///     // Register a prim computation that returns the value of another
     ///     // prim computation, using a non-default input name.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<int>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> int {
     ///             return ctx.GetInputValue<int>(_tokens->myInputName);
     ///         })
     ///         .Inputs(
@@ -382,7 +383,7 @@ struct Exec_ComputationBuilderComputationValueSpecifier
     /// computation name doesn't match a local computation on the provider.
     ///
     /// \sa
-    /// [DispatchedPrimComputation](#Exec_ComputationBuilder::DispatchedPrimComputation)
+    /// [DispatchedPrimComputation](#ExecComputationBuilder::DispatchedPrimComputation)
     ///
     /// # Example
     ///
@@ -391,12 +392,12 @@ struct Exec_ComputationBuilderComputationValueSpecifier
     /// {
     ///     // Register a dispatched prim computation.
     ///     self.DispatchedPrimComputation(_tokens->myDispatchedComputation)
-    ///         .Callback<double>(+[](const VdfContext &) { return 11.0; })
+    ///         .Callback(+[](const VdfContext &) -> double { return 11.0; })
     ///
     ///     // Register a prim computation that requests the above dispatched
     ///     // computation via uses relationship targets.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<double>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> double {
     ///             const double *const valuePtr =
     ///                 ctx.GetInputValuePtr<double>(
     ///                     _tokens->myDispatchedComputation);
@@ -499,7 +500,7 @@ struct Exec_ComputationBuilderAccessor
     Computation(const TfToken &computationName)
     {
         static_assert(!VtIsArray<ResultType>::value,
-                      "VtArray is not a supported result type");
+                      "VtArray is not a supported result type.");
 
         return ValueSpecifier(
             computationName,
@@ -508,13 +509,26 @@ struct Exec_ComputationBuilderAccessor
              ExecProviderResolution::DynamicTraversal::Local});
     }
 
+    /// See [IncomingConnections()](#exec_registration::IncomingConnections)
+    template <typename ResultType>
+    ValueSpecifier
+    IncomingConnections(const TfToken &computationName)
+    {
+        return ValueSpecifier(
+            computationName,
+            ExecTypeRegistry::GetInstance().CheckForRegistration<ResultType>(),
+            {Exec_ComputationBuilderAccessorBase::_GetLocalTraversal(),
+             ExecProviderResolution::DynamicTraversal::
+                 IncomingConnectionOwningAttributes});
+    }
+
     /// See [Metadata()](#exec_registration::Metadata)
     template <typename ResultType>
     ValueSpecifier
     Metadata(const TfToken &metadataKey)
     {
         static_assert(!VtIsArray<ResultType>::value,
-                      "VtArray is not a supported result type");
+                      "VtArray is not a supported result type.");
 
         return _GetMetadataValueSpecifier<allowed>(
             ExecTypeRegistry::GetInstance().CheckForRegistration<ResultType>(),
@@ -552,11 +566,10 @@ struct Exec_ComputationBuilderAttributeAccessor
     /// \addtogroup group_Exec_ValueSpecifiers
     /// @{
 
-    /// See
-    /// [ConnectionTargetedObjects()](#exec_registration::ConnectionTargetedObjects)
+    /// See [Connections()](#exec_registration::Connections)
     template <typename ResultType>
     ValueSpecifier
-    ConnectionTargetedObjects(const TfToken &computationName)
+    Connections(const TfToken &computationName)
     {
         return ValueSpecifier(
             computationName,
@@ -569,7 +582,7 @@ struct Exec_ComputationBuilderAttributeAccessor
     /// @}
 
     // XXX:TODO
-    // Accessors for AnimSpline, IncomingConnections
+    // Accessors for AnimSpline, etc.
 };
 
 /// Relationship accessor
@@ -608,7 +621,7 @@ struct Exec_ComputationBuilderRelationshipAccessor
     ///     // 'sourceComputation' on all targeted objects of the relationship
     ///     // 'myRel' and returns the number of matching targets.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<int>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> int {
     ///             VdfReadIterator<int> it(_tokens->sourceComputation);
     ///             return static_cast<int>(it.ComputeSize());
     ///         })
@@ -659,7 +672,7 @@ struct Attribute final
     ///     // Register a prim computation that returns the value of an
     ///     // attribute owned by the prim.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<double>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> double {
     ///             return ctx.GetInputValue<double>(
     ///                 ExecBuiltinComputations->computeValue));
     ///         })
@@ -727,7 +740,7 @@ struct Prim final
     ///     self.AttributeComputation(
     ///         _tokens->attr,
     ///         _tokens->myComputation)
-    ///         .Callback<int>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> int {
     ///             return ctx.GetInputValue<int>(
     ///                 ExecBuiltinComputations->computeValue));
     ///         })
@@ -804,7 +817,7 @@ struct Stage final
     /// {
     ///     // Register a prim computation that returns the current time.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<EfTime>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> EfTime {
     ///             return ctx.GetInputValue<EfTime>(
     ///                 ExecBuiltinComputations->computeTime));
     ///         })
@@ -851,7 +864,7 @@ struct Computation final
     ///     // Register a prim computation that returns the value of another
     ///     // prim computation.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<double>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> double {
     ///             const double *const valuePtr =
     ///                 ctx.GetInputValuePtr<double>(_tokens->sourceComputation);
     ///             return valuePtr ? *valuePtr : 0.0;
@@ -894,7 +907,7 @@ struct Metadata final
     /// 
     /// ```{.cpp}
     /// self.PrimComputation(_tokens->computeDocMetadata)
-    ///     .Callback<std::string>(+[](const VdfContext &ctx) {
+    ///     .Callback(+[](const VdfContext &ctx) -> std::string {
     ///          return ctx.GetInputValue<std::string>(
     ///              SdfFieldKeys->Documentation);
     ///     })
@@ -913,7 +926,7 @@ struct Metadata final
                     metadataKey))
     {
         static_assert(!VtIsArray<ValueType>::value,
-                      "VtArray is not a supported result type");
+                      "VtArray is not a supported result type.");
 
         InputName(metadataKey);
     }
@@ -952,6 +965,18 @@ struct Constant final
     /// - When computation registration is configured (also TBD), allowing
     ///   registrations for a single schema to be dynamic, depending on metadata
     ///   values that drive the configuration process
+    ///
+    /// # Value Types
+    ///
+    /// All computation input value types, including value types used to provide
+    /// constant inputs, must be known to the execution system. All types that
+    /// can be used to author attribute and metadata values in USD are known to
+    /// exec by default. User-defined types must be registered by calling
+    /// ExecTypeRegistry::RegisterType.
+    ///
+    /// \note
+    /// Types that are used for constant inputs must be hashable (see
+    /// VtIsHashable()).
     /// 
     /// # Simple Example
     ///
@@ -964,7 +989,7 @@ struct Constant final
     ///     // Register a prim computation that returns the value of its
     ///     // constant input.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<double>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> double {
     ///             return ctx.GetInputValue<double>(_tokens->myConstant);
     ///         })
     ///         .Inputs(
@@ -982,7 +1007,7 @@ struct Constant final
     /// template <typename RegistrationType>
     /// void RegisterCallback(RegistrationType &reg)
     /// {
-    ///     reg.Callback<std::string>(+[](const VdfContext &ctx) {
+    ///     reg.Callback(+[](const VdfContext &ctx) -> std::string {
     ///         const TfToken &mode = ctx.GetInputValue<TfToken>(_tokens->mode);
     ///         if (mode == _tokens->mode1) {
     ///             return "Mode 1 selected";
@@ -1086,7 +1111,7 @@ struct NamespaceAncestor final
     ///     // an `int` result type. If found, the result is the value of the
     ///     // ancestor compuation; otherwise, returns 0.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<int>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> int {
     ///             const int *const valuePtr =
     ///                 ctx.GetInputValuePtr<int>(_tokens->sourceComputation);
     ///             return valuePtr ? *valuePtr : 0;
@@ -1124,7 +1149,8 @@ struct NamespaceAncestor final
 /// Input alias that yields the value of the named attribute.
 /// 
 /// This registration must follow a
-/// [PrimComputation](#Exec_ComputationBuilder::PrimComputation) registration.
+/// [PrimComputation](#ExecComputationBuilder::PrimComputation) registration or
+/// a function that returns a prim computation registration.
 ///
 /// > **Note:**  
 /// > ```{.cpp}
@@ -1174,6 +1200,14 @@ AttributeValue(const TfToken &attributeName)
 /// input values from the computation \p computationName of type \p ResultType
 /// on the objects targeted by the attribute's connections.
 ///
+/// \note
+/// Conceptually, this input registration provides access to the owning
+/// attribute's connections, but as outlined in the paragraph above, in practice
+/// it requests the named computation from the objects that are targeted by
+/// those connections. The reason we choose "Connections" as the name, rather
+/// than "ConnectionTargetedObjects," is to allow for future expansion of USD to
+/// allow for value-transforming behaviors on attribute connections themselves.
+///
 /// The default input name is \p computationName; use `InputName` to specify a
 /// different input name.
 ///
@@ -1183,27 +1217,22 @@ AttributeValue(const TfToken &attributeName)
 /// EXEC_REGISTER_COMPUTATIONS_FOR_SCHEMA(MySchemaType)
 /// {
 ///     // Register an attribute computation on the attribute 'myAttr' that
-///     // sums the results of the integer-valued 'computeValue' computations
-///     // on the objects targeted by myAttr's connections.
+///     // sums the results of the integer values flowing over myAttr's
+///     // connections from the objects targeted by those connections.
 ///     self.AttributeComputation(_tokens->myAttr, _tokens->computeSum)
-///         .Callback<int>(+[](const VdfContext &ctx) {
-///             int sum = 0;
-///             for (VdfReadIterator<int> it(
-///                      ExecBuiltinComputations->computeValue);
-///                  !it.IsAtEnd(); ++it) {
-///                  sum += *it;
-///             }
-///             return sum;
+///         .Callback(+[](const VdfContext &ctx) -> int {
+///             VdfReadIteratorRange<int> range(
+///                 ctx, ExecBuiltinComputations->computeValue);
+///             return std::accumulate(range.begin(), range.end(), 0);
 ///         })
 ///         .Inputs(
-///             ConnectionTargetedObjects<int>(
-///                 ExecBuiltinComputations->computeValue));
+///             Connections<int>(ExecBuiltinComputations->computeValue));
 /// }
 /// ```
 ///
 template <typename ResultType>
 auto
-ConnectionTargetedObjects(const TfToken &computationName)
+Connections(const TfToken &computationName)
 {
     return Exec_ComputationBuilderComputationValueSpecifier<
         Exec_ComputationBuilderProviderTypes::Attribute>(
@@ -1214,39 +1243,90 @@ ConnectionTargetedObjects(const TfToken &computationName)
                  ConnectionTargetedObjects});
 }
 
+/// On any provider, requests input values from the computation \p
+/// computationName of type \p ResultType on the attributes that own any
+/// attribute connections that target the provider object.
+///
+/// When this input parameter produces multiple input values, there is no
+/// deterministic ordering.
+///
+/// \note
+/// Conceptually, this input registration provides access to the connections
+/// that target the provider, but as outlined in the paragraph above, in
+/// practice it requests the named computation from the attributes that own
+/// those connections. The reason we choose "IncomingConnections" as the name,
+/// rather than "IncomingConnectionOwningAttributes," is to allow for future
+/// expansion of USD to allow for value-transforming behaviors on attribute
+/// connections themselves.
+///
+/// The default input name is \p computationName; use `InputName` to specify a
+/// different input name.
+///
+/// # Example
+///
+/// ```{.cpp}
+/// EXEC_REGISTER_COMPUTATIONS_FOR_SCHEMA(MySchemaType)
+/// {
+///     // Register a prim computation that sums the values of the
+///     // integer-valued attributes that own connections that target the
+///     // provider prim.
+///     self.PrimComputation(_tokens->computeSum)
+///         .Callback(+[](const VdfContext &ctx) -> int {
+///             VdfReadIteratorRange<int> range(
+///                 ctx, ExecBuiltinComputations->computeValue);
+///             return std::accumulate(range.begin(), range.end(), 0);
+///         })
+///         .Inputs(
+///             IncomingConnections<int>(ExecBuiltinComputations->computeValue));
+/// }
+/// ```
+///
+template <typename ResultType>
+auto
+IncomingConnections(const TfToken &computationName)
+{
+    return Exec_ComputationBuilderComputationValueSpecifier<
+        Exec_ComputationBuilderProviderTypes::Any>(
+            computationName,
+            ExecTypeRegistry::GetInstance().CheckForRegistration<ResultType>(),
+            {SdfPath::ReflexiveRelativePath(),
+             ExecProviderResolution::DynamicTraversal::
+                 IncomingConnectionOwningAttributes});
+}
+
 /// @} // Value Specifiers
 
 } // namespace exec_registration
 
 
 // We forward declare these classes so the generated documentation for
-// PrimComputation() and AttributeComputation() comes before the Callback() and
-// Inputs() docs.
+// PrimComputation(), AttributeComputation(), and AttributeExpression() comes
+// before the Callback() and Inputs() docs.
 // 
-class Exec_PrimComputationBuilder;
-class Exec_AttributeComputationBuilder;
+class ExecPrimComputationBuilder;
+class ExecAttributeComputationBuilder;
+class ExecAttributeExpressionBuilder;
 
-/// The top-level builder object (aka, the 'self' variable generated by
+/// The top-level builder object (aka, the `self` variable generated by
 /// EXEC_REGISTER_COMPUTATIONS_FOR_SCHEMA()).
 /// 
-class Exec_ComputationBuilder
+class ExecComputationBuilder
 {
     EXEC_API
-    Exec_ComputationBuilder(TfType schemaType);
+    ExecComputationBuilder(TfType schemaType);
 
 public:
     EXEC_API
-    ~Exec_ComputationBuilder();
+    ~ExecComputationBuilder();
 
     // Allows access to the constructor.
     //
     // Only schema computation registration functions should create computation
     // builders.
     struct ConstructionAccess {
-        static Exec_ComputationBuilder
-        Construct(TfType schemaType) {
-            return Exec_ComputationBuilder(schemaType);
-        }
+        EXEC_API
+        static ExecComputationBuilder
+        Construct(const std::string &schemaTypeName);
     };
 
     /// \addtogroup group_Exec_ComputationRegistrations
@@ -1261,12 +1341,12 @@ public:
     /// {
     ///     // Register a trivial prim computation.
     ///     self.PrimComputation(_tokens->eleven)
-    ///         .Callback<double>(+[](const VdfContext &) { return 11.0; })
+    ///         .Callback(+[](const VdfContext &) -> double { return 11.0; })
     /// }
     /// ```
     ///
     EXEC_API
-    Exec_PrimComputationBuilder 
+    ExecPrimComputationBuilder 
     PrimComputation(const TfToken &computationName);
 
     /// Registers an attribute computation named \p computationName on
@@ -1281,15 +1361,60 @@ public:
     ///     self.AttributeComputation(
     ///         _tokens->attr,   // attributeName
     ///         _tokens->eleven) // computationName
-    ///         .Callback<double>(+[](const VdfContext &) { return 11.0; })
+    ///         .Callback(+[](const VdfContext &) -> double { return 11.0; })
     /// }
     /// ```
     ///
     EXEC_API
-    Exec_AttributeComputationBuilder 
+    ExecAttributeComputationBuilder 
     AttributeComputation(
         const TfToken &attributeName,
         const TfToken &computationName);
+
+    /// Registers an attribute expression for attributes named \p attributeName.
+    ///
+    /// All attributes have a *computed value* that can be consumed by
+    /// computation inputs, either by explicitly requesting the built-in
+    /// computation [computeValue](#Exec_BuiltinComputationTokens::computeValue)
+    /// or by using [AttributeValue](#exec_registration::AttributeValue).
+    /// The *attribute expression* allows plugin-writers to customize this
+    /// computed value. If no attribute expression is defined, then
+    /// [computeValue](#Exec_BuiltinComputationTokens::computeValue) simply
+    /// provides the resolved value of the attribute.
+    ///
+    /// When defining an attribute expression, it is often desired that it
+    /// consume the attribute's resolved value. The expression can obtain the
+    /// resolved value by registering an input from the computation
+    /// [computeResolvedValue](#Exec_BuiltinComputationTokens::computeResolvedValue)
+    /// on the provider attribute.
+    ///
+    /// \note
+    /// The attribute expression may produce a different type from the attribute
+    /// on which it has been registered. Though allowed, this can lead to
+    /// confusion, and this may become restricted in the future.
+    ///
+    /// # Example
+    ///
+    /// ```{.cpp}
+    /// EXEC_REGISTER_COMPUTATIONS_FOR_SCHEMA(MySchemaType)
+    /// {
+    ///     // Register an attribute expression for the string-valued attribute
+    ///     // 'myString', such that its computed value is its resolved value
+    ///     // in upper-case.
+    ///     self.AttributeExpression(_tokens->myString)
+    ///         .Inputs(
+    ///             Computation<std::string>(
+    ///                 ExecBuiltinComputations->computeResolvedValue))
+    ///         .Callback(+[](const VdfContext &ctx) -> std::string {
+    ///             return TfStringToUpper(ctx.GetInputValue<std::string>(
+    ///                 ExecBuiltinComputations->computeResolvedValue));
+    ///         });
+    /// }
+    /// ```
+    ///
+    EXEC_API
+    ExecAttributeExpressionBuilder
+    AttributeExpression(const TfToken &attributeName);
 
     /// Registers a dispatched prim computation named \p computationName.
     ///
@@ -1320,13 +1445,13 @@ public:
     ///     // scopes.
     ///     const TfType scopeType = TfType::FindByName("UsdGeomScope");
     ///     self.DispatchedPrimComputation(_tokens->eleven, scopeType)
-    ///         .Callback<double>(+[](const VdfContext &) { return 11.0; })
+    ///         .Callback(+[](const VdfContext &) -> double { return 11.0; })
     ///
     ///     // Register a prim computation that requests the above dispatched
     ///     // computation via uses relationship targets. Any targeted prim
     ///     // whose type is UsdGeomScope will find the requested computation.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<double>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> double {
     ///             const double *const valuePtr =
     ///                 ctx.GetInputValuePtr<double>(_tokens->eleven);
     ///             return valuePtr ? *valuePtr : -1.0;
@@ -1341,14 +1466,14 @@ public:
     /// ```
     ///
     template <class... DispatchedOntoSchemaTypes>
-    Exec_PrimComputationBuilder
+    ExecPrimComputationBuilder
     DispatchedPrimComputation(
         const TfToken &computationName,
         DispatchedOntoSchemaTypes &&...schemaTypes);
 
     // overload that takes a vector of TfTypes
     EXEC_API
-    Exec_PrimComputationBuilder 
+    ExecPrimComputationBuilder 
     DispatchedPrimComputation(
         const TfToken &computationName,
         ExecDispatchesOntoSchemas &&ontoSchemas);
@@ -1366,12 +1491,12 @@ public:
     ///     // attributes on scopes.
     ///     const TfType scopeType = TfType::FindByName("UsdGeomScope");
     ///     self.DispatchedAttributeComputation(_tokens->eleven, scopeType)
-    ///         .Callback<double>(+[](const VdfContext &) { return 11.0; })
+    ///         .Callback(+[](const VdfContext &) -> double { return 11.0; })
     ///
     ///     // Register a prim computation that requests the above dispatched
     ///     // computation on an attribute on the owning prim named 'attr'.
     ///     self.PrimComputation(_tokens->myComputation)
-    ///         .Callback<double>(+[](const VdfContext &ctx) {
+    ///         .Callback(+[](const VdfContext &ctx) -> double {
     ///             const double *const valuePtr =
     ///                 ctx.GetInputValuePtr<double>(_tokens->eleven);
     ///             return valuePtr ? *valuePtr : -1.0;
@@ -1386,14 +1511,14 @@ public:
     /// ```
     ///
     template <class... DispatchedOntoSchemaTypes>
-    Exec_AttributeComputationBuilder
+    ExecAttributeComputationBuilder
     DispatchedAttributeComputation(
         const TfToken &computationName,
         DispatchedOntoSchemaTypes &&...schemaTypes);
 
     // overload that takes a vector of TfTypes
     EXEC_API
-    Exec_AttributeComputationBuilder 
+    ExecAttributeComputationBuilder 
     DispatchedAttributeComputation(
         const TfToken &computationName,
         ExecDispatchesOntoSchemas &&ontoSchemas);
@@ -1482,11 +1607,13 @@ public:
     /// computation.
     /// 
     /// This registration must follow a [computation
-    /// registration](#group_Exec_ComputationRegistrations).
+    /// registration](#group_Exec_ComputationRegistrations) or a function that
+    /// returns a computation registration. This function returns a computation
+    /// registration.
     ///
-    /// Callback functions must be function pointers where the signature is
-    /// `ReturnType (*)(const VdfContext &)` and \p ReturnType can be any of the
-    /// following:
+    /// Accepts a callback function that is a function pointer with a signature
+    /// of `ReturnType (*)(const VdfContext &)`. \p ReturnType can be any of
+    /// the following:
     ///
     /// - The result type of the computation, in which case `ResultType` can be
     ///   deduced from the callback type.
@@ -1496,6 +1623,23 @@ public:
     /// - `void` in which case \p ResultType must be explicitly specified as a
     ///   template parameter *and* the callback must call VdfContext::SetOutput
     ///   to provide the output value.
+    ///
+    /// # Thread and Cache Safety
+    /// 
+    /// Computation callbacks must be pure functions. They must be thread safe
+    /// in the sense that multiple instances of a given computation callback may
+    /// be invoked simultaneously in multiple threads. They must be "cache
+    /// safe," meaning that all input values must be known to the exec system so
+    /// that it can invalidate cached computation results when input values
+    /// change.
+    ///
+    /// # Result Types
+    ///
+    /// Note that the types used as computation result types (and as computation
+    /// input value types) must be known to the execution system. All types that
+    /// can be used to author attribute and metadata values in USD are known to
+    /// exec by default. User-defined types must be registered by calling
+    /// ExecTypeRegistry::RegisterType.
     ///
     /// # Example
     ///
@@ -1527,18 +1671,78 @@ public:
         typename ReturnType = _UnspecifiedType>
     Derived&
     Callback(ReturnType (*callback)(const VdfContext &));
+
+    /// \ingroup group_Exec_ComputationRegistrations
+    ///
+    /// Registers a callback function that implements the evaluation logic for a
+    /// computation; this overload accepts a function object that isn't a
+    /// function pointer (e.g., a capturing lambda).
+    /// 
+    /// This registration must follow a [computation
+    /// registration](#group_Exec_ComputationRegistrations) or a function that
+    /// returns a computation registration. This function returns a computation
+    /// registration.
+    ///
+    /// Accepts a function object that takes a single argument of type
+    /// `const VdfContext &` and returns `void`. The \p ResultType must be
+    /// explicitly specified as a template parameter. The callback must provide
+    /// the output value by calling VdfContext::SetOutput,
+    /// VdfContext::SetEmptyOutput, or using a write iterator.
+    ///
+    /// # Thread and Cache Safety
+    /// 
+    /// Computation callbacks must be pure functions. They must be thread safe
+    /// in the sense that multiple instances of a given computation callback may
+    /// be invoked simultaneously in multiple threads. They must be "cache
+    /// safe," meaning that all input values must be known to the exec system so
+    /// that it can invalidate cached computation results when input values
+    /// change.
+    ///
+    /// When passing a function object as a callback, it is therefore important
+    /// to be careful not to run afoul of these requirements for callbacks. E.g.,
+    /// be careful with lambda capture, or shared state that is reachable from
+    /// function object data members.
+    /// 
+    /// # Result Types
+    ///
+    /// Note that the types used as computation result types (and as computation
+    /// input value types) must be known to the execution system. All types that
+    /// can be used to author attribute and metadata values in USD are known to
+    /// exec by default. User-defined types must be registered by calling
+    /// ExecTypeRegistry::RegisterType.
+    ///
+    /// # Example
+    ///
+    /// ```{.cpp}
+    /// EXEC_REGISTER_COMPUTATIONS_FOR_SCHEMA(MySchemaType)
+    /// {
+    ///     const TfToken inputName("anInputName");
+    ///     
+    ///     // Register a prim computation with a capturing lambda as the
+    ///     // callback.
+    ///     self.PrimComputation(_tokens->stringValuedComputation)
+    ///         .Callback<int>([inputName](const VdfContext &) {
+    ///             int i = ctx.GetInputValue(inputName);
+    ///             ctx.SetValue(i+1);
+    ///         });
+    /// }
+    /// ```
+    ///
+    template<typename ResultType, typename FuncType>
+    Derived&
+    Callback(FuncType &&callback);
 };
 
 
 /// Class used to build prim computation definitions.
-class Exec_PrimComputationBuilder final
-    : public Exec_ComputationBuilderCRTPBase<Exec_PrimComputationBuilder>
+class ExecPrimComputationBuilder final
+    : public Exec_ComputationBuilderCRTPBase<ExecPrimComputationBuilder>
 {
-    // Only Exec_ComputationBuilder can create instances.
-    friend class Exec_ComputationBuilder;
+    // Only ExecComputationBuilder can create instances.
+    friend class ExecComputationBuilder;
 
     EXEC_API
-    Exec_PrimComputationBuilder(
+    ExecPrimComputationBuilder(
         TfType schemaType,
         const TfToken &computationName,
         bool dispatched = false,
@@ -1546,7 +1750,7 @@ class Exec_PrimComputationBuilder final
 
 public:
     EXEC_API
-    ~Exec_PrimComputationBuilder();
+    ~ExecPrimComputationBuilder();
 
     /// \ingroup group_Exec_ComputationRegistrations
     ///
@@ -1554,7 +1758,9 @@ public:
     /// that specify how to source input values for a prim computation.
     /// 
     /// This registration must follow a [computation
-    /// registration](#group_Exec_ComputationRegistrations).
+    /// registration](#group_Exec_ComputationRegistrations) or a function that
+    /// returns a computation registration. This function returns a computation
+    /// registration.
     ///
     /// # Example
     ///
@@ -1563,7 +1769,7 @@ public:
     /// {
     ///     // Register a prim computation that reads from two inputs.
     ///     self.PrimComputation(_tokens->myPrimComputation)
-    ///         .Callback<int>(&_MyCallbackFn)
+    ///         .Callback(&_MyCallbackFn)
     ///         .Inputs(
     ///             AttributeValue<int>(_tokens->myAttribute),
     ///             NamespaceAncestor<double>(_tokens->anotherPrimComputation));
@@ -1571,20 +1777,20 @@ public:
     /// ```
     ///
     template <typename... Args>
-    Exec_PrimComputationBuilder&
+    ExecPrimComputationBuilder&
     Inputs(Args && ... args);
 };
 
 
 /// Class used to build attribute computation definitions.
-class Exec_AttributeComputationBuilder final
-    : public Exec_ComputationBuilderCRTPBase<Exec_AttributeComputationBuilder>
+class ExecAttributeComputationBuilder final
+    : public Exec_ComputationBuilderCRTPBase<ExecAttributeComputationBuilder>
 {
-    // Only Exec_ComputationBuilder can create instances.
-    friend class Exec_ComputationBuilder;
+    // Only ExecComputationBuilder can create instances.
+    friend class ExecComputationBuilder;
 
     EXEC_API
-    Exec_AttributeComputationBuilder(
+    ExecAttributeComputationBuilder(
         const TfToken &attributeName,
         TfType schemaType,
         const TfToken &computationName,
@@ -1593,7 +1799,7 @@ class Exec_AttributeComputationBuilder final
 
 public:
     EXEC_API
-    ~Exec_AttributeComputationBuilder();
+    ~ExecAttributeComputationBuilder();
 
     /// \ingroup group_Exec_ComputationRegistrations
     ///
@@ -1601,27 +1807,81 @@ public:
     /// that specify how to source input values for an attribute computation.
     /// 
     /// This registration must follow a [computation
-    /// registration](#group_Exec_ComputationRegistrations).
+    /// registration](#group_Exec_ComputationRegistrations) or a function that
+    /// returns a computation registration. This function returns a computation
+    /// registration.
     ///
     /// # Example
     ///
     /// ```{.cpp}
     /// EXEC_REGISTER_COMPUTATIONS_FOR_SCHEMA(MySchemaType)
     /// {
-    ///     // Register an attribute computation that reads from two inputs.
+    ///     // Register an attribute computation that reads from another
+    ///     // computation on the same attribute, and from a sibling attribute's
+    ///     // computed value.
     ///     self.AttributeComputation(
     ///         _tokens->attr,
-    ///         _tokens->myPrimComputation)
-    ///         .Callback<int>(&_MyCallbackFn)
+    ///         _tokens->myAttrComputation)
+    ///         .Callback(&_MyCallbackFn)
     ///         .Inputs(
-    ///             NamespaceAncestor<double>(_tokens->anotherPrimComputation));
+    ///             Computation<double>(_tokens->anotherAttrComputation),
+    ///             Prim().AttributeValue<double>(_tokens->anotherAttr));
     /// }
     /// ```
     ///
     template <typename... Args>
-    Exec_AttributeComputationBuilder&
+    ExecAttributeComputationBuilder&
     Inputs(Args && ... args);
 };
+
+/// Class used to build attribute expression definitions.
+class ExecAttributeExpressionBuilder final
+    : public Exec_ComputationBuilderCRTPBase<ExecAttributeExpressionBuilder>
+{
+    // Only ExecComputationBuilder can create instances.
+    friend class ExecComputationBuilder;
+
+    EXEC_API
+    ExecAttributeExpressionBuilder(
+        const TfToken &attributeName,
+        TfType schemaType);
+
+public:
+    EXEC_API
+    ~ExecAttributeExpressionBuilder();
+
+    /// \ingroup group_Exec_ComputationRegistrations
+    ///
+    /// Takes one or more [input registrations](#group_Exec_InputRegistrations)
+    /// that specify how to source input values for an attribute expression.
+    /// 
+    /// This registration must follow a [computation
+    /// registration](#group_Exec_ComputationRegistrations) or a function that
+    /// returns a computation registration. This function returns a computation
+    /// registration.
+    ///
+    /// # Example
+    ///
+    /// ```{.cpp}
+    /// EXEC_REGISTER_COMPUTATIONS_FOR_SCHEMA(MySchemaType)
+    /// {
+    ///     // Register an attribute expression that uses the attribute's
+    ///     // resolved value, and the computed value of all connected
+    ///     // attributes.
+    ///     self.AttributeExpression(_tokens->attr)
+    ///         .Callback(&_MyCallbackFn)
+    ///         .Inputs(
+    ///             Computation<double>(
+    ///                 ExecBuiltinComputations->computeResolvedValue),
+    ///             Connections<double>(ExecBuiltinComputations->computeValue));
+    /// }
+    /// ```
+    ///
+    template <typename... Args>
+    ExecAttributeExpressionBuilder&
+    Inputs(Args && ... args);
+};
+
 
 //
 // Exec_ComputationBuilderBase
@@ -1642,7 +1902,19 @@ Exec_ComputationBuilderBase::_ValidateInputs() {
         "Invalid type used as an input registration.");
     static_assert(
         regType::allowedProviders & allowed,
-        "Input is not allowed on a provider of this type.");
+        "This input registration is not allowed on a provider of this type.");
+    static_assert(
+        (regType::allowedProviders & allowed) ||
+        (allowed ==
+         Exec_ComputationBuilderProviderTypes::Attribute),
+        "This input registration is only allowed on a provider attribute; "
+        "there may be a missing Attribute(attributeName) registration.");
+    static_assert(
+        (regType::allowedProviders & allowed) ||
+        (allowed ==
+         Exec_ComputationBuilderProviderTypes::Prim),
+        "This input registration is only allowed on a provider prim; "
+        "there may be a missing Prim() registration.");
 }
 
 //
@@ -1670,10 +1942,10 @@ Exec_ComputationBuilderCRTPBase<Derived>::Callback(
         !std::is_void_v<ResultType> ||
         std::is_convertible_v<ReturnType, ResultType>,
         "Callback return type must be convertible to the computation result "
-        "type");
+        "type.");
     static_assert(
         !std::is_reference_v<ResultType>,
-        "Callback functions must return by value");
+        "Callback functions must return by value.");
     // static_assert removed: VtArray ResultType needed for zero-alloc
     // per-element boxed output via VdfReadWriteIterator + ExtractAsVtArray.
     // static_assert(!VtIsArray<ResultType>::value,
@@ -1698,13 +1970,54 @@ Exec_ComputationBuilderCRTPBase<Derived>::Callback(
     return *static_cast<Derived*>(this);
 }
 
+template <typename Derived>
+template<typename ResultType, typename FuncType>
+Derived&
+Exec_ComputationBuilderCRTPBase<Derived>::Callback(
+    FuncType &&callback)
+{
+    // This condition will also be caught by the check for void return below,
+    // but this produces a much clearer compile error, and therefore we do this
+    // check first.
+    static_assert(
+        std::is_invocable_v<
+            const std::remove_reference_t<FuncType>, const VdfContext&>,
+        "Callback function object must have const function call operator.");
+
+    static_assert(
+        !std::is_void_v<ResultType>,
+        "The ResultType template parameter cannot be void, as this indicates "
+        "the value type of the result produced by the computation.");
+
+    // The callback's return type must be void because any returned value
+    // will be ignored.
+    static_assert(
+        std::is_void_v<std::invoke_result_t<const FuncType, const VdfContext&>>,
+        "Callback return type must be void. Use VdfContext::SetOutput to "
+        "set a result value.");
+
+    static_assert(
+        !std::is_reference_v<ResultType>,
+        "Callback function must return by value.");
+    static_assert(
+        !VtIsArray<ResultType>::value,
+        "VtArray is not a supported result type.");
+
+    const TfType resultType =
+        ExecTypeRegistry::GetInstance().CheckForRegistration<ResultType>();
+
+    _AddCallback(callback, resultType);
+
+    return *static_cast<Derived*>(this);
+}
+
 //
-// Exec_PrimComputationBuilder
+// ExecPrimComputationBuilder
 //
 
 template <typename... Args>
-Exec_PrimComputationBuilder&
-Exec_PrimComputationBuilder::Inputs(
+ExecPrimComputationBuilder&
+ExecPrimComputationBuilder::Inputs(
     Args && ... args)
 {
     // Validate inputs
@@ -1718,12 +2031,12 @@ Exec_PrimComputationBuilder::Inputs(
 }
 
 //
-// Exec_AttributeComputationBuilder
+// ExecAttributeComputationBuilder
 //
 
 template <typename... Args>
-Exec_AttributeComputationBuilder&
-Exec_AttributeComputationBuilder::Inputs(
+ExecAttributeComputationBuilder&
+ExecAttributeComputationBuilder::Inputs(
     Args && ... args)
 {
     // Validate inputs
@@ -1737,12 +2050,31 @@ Exec_AttributeComputationBuilder::Inputs(
 }
 
 //
-// Exec_ComputationBuilder
+// ExecAttributeExpressionBuilder
+//
+
+template <typename... Args>
+ExecAttributeExpressionBuilder&
+ExecAttributeExpressionBuilder::Inputs(
+    Args && ... args)
+{
+    // Validate inputs
+    (_ValidateInputs<
+         Exec_ComputationBuilderProviderTypes::Attribute, Args>(), ...);
+
+    // Add inputs
+    (_AddInputKey(&args), ...);
+
+    return *this;
+}
+
+//
+// ExecComputationBuilder
 //
 
 template <class... DispatchedOntoSchemaTypes>
-Exec_PrimComputationBuilder
-Exec_ComputationBuilder::DispatchedPrimComputation(
+ExecPrimComputationBuilder
+ExecComputationBuilder::DispatchedPrimComputation(
     const TfToken &computationName,
     DispatchedOntoSchemaTypes &&...schemaTypes)
 {
@@ -1756,8 +2088,8 @@ Exec_ComputationBuilder::DispatchedPrimComputation(
 }
 
 template <class... DispatchedOntoSchemaTypes>
-Exec_AttributeComputationBuilder
-Exec_ComputationBuilder::DispatchedAttributeComputation(
+ExecAttributeComputationBuilder
+ExecComputationBuilder::DispatchedAttributeComputation(
     const TfToken &computationName,
     DispatchedOntoSchemaTypes &&...schemaTypes)
 {

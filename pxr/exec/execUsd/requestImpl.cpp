@@ -10,6 +10,7 @@
 #include "pxr/exec/execUsd/request.h"
 #include "pxr/exec/execUsd/system.h"
 #include "pxr/exec/execUsd/valueKey.h"
+#include "pxr/exec/execUsd/valueOverride.h"
 #include "pxr/exec/execUsd/visitValueKey.h"
 
 #include "pxr/base/work/loops.h"
@@ -18,6 +19,7 @@
 #include "pxr/exec/exec/builtinComputations.h"
 #include "pxr/exec/exec/debugCodes.h"
 #include "pxr/exec/exec/valueKey.h"
+#include "pxr/exec/exec/valueOverride.h"
 
 #include <tbb/concurrent_vector.h>
 
@@ -63,11 +65,12 @@ struct _IsValidVisitor
     }
 
     bool operator()(const ExecUsd_AttributeComputationValueKey &key) const {
-        return key.provider.IsValid();
+        return key.provider.IsValid() &&
+            UsdPrimDefaultPredicate(key.provider.GetPrim());
     }
 
     bool operator()(const ExecUsd_PrimComputationValueKey &key) const {
-        return key.provider.IsValid();
+        return key.provider.IsValid() && UsdPrimDefaultPredicate(key.provider);
     }
 };
 
@@ -114,6 +117,7 @@ ExecUsd_RequestImpl::ExecUsd_RequestImpl(
         system, std::move(valueCallback), std::move(timeCallback))
     , _valueKeys(std::move(valueKeys))
     , _expired(_valueKeys.size())
+    , _isValid(true)
 {
     // Because request expiration is driven by change processing, we must
     // check the initial validity of value keys and immediately expire indices
@@ -153,6 +157,24 @@ ExecUsdCacheView
 ExecUsd_RequestImpl::Compute()
 {
     return ExecUsdCacheView(_Compute());
+}
+
+ExecUsdCacheView
+ExecUsd_RequestImpl::ComputeWithOverrides(
+    ExecUsdValueOverrideVector &&valueOverrides)
+{
+    // Transform ExecUsdValueOverrides into ExecValueOverrides.
+    ExecValueOverrideVector execValueOverrides;
+    execValueOverrides.reserve(valueOverrides.size());
+    for (ExecUsdValueOverride &valueOverride : valueOverrides) {
+        execValueOverrides.push_back({
+            ExecUsd_VisitValueKey(_ValueKeyVisitor{}, valueOverride.valueKey),
+            std::move(valueOverride.overrideValue)
+        });
+    }
+
+    return ExecUsdCacheView(
+        _ComputeWithOverrides(std::move(execValueOverrides)));
 }
 
 void
@@ -221,6 +243,7 @@ ExecUsd_RequestImpl::ExpireInvalidIndices()
     }
 
     if (!newExpired.empty()) {
+        _isValid = false;
         for (const size_t i : newExpired) {
             _expired.Set(i);
         }

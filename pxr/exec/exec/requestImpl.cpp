@@ -16,9 +16,9 @@
 #include "pxr/exec/exec/system.h"
 #include "pxr/exec/exec/timeChangeInvalidationResult.h"
 #include "pxr/exec/exec/typeRegistry.h"
-#include "pxr/exec/exec/types.h"
 #include "pxr/exec/exec/valueExtractor.h"
 #include "pxr/exec/exec/valueKey.h"
+#include "pxr/exec/exec/valueOverride.h"
 
 #include "pxr/base/arch/functionLite.h"
 #include "pxr/base/tf/bits.h"
@@ -185,16 +185,28 @@ void
 Exec_RequestImpl::DidInvalidateComputedValues(
     const Exec_DisconnectedInputsInvalidationResult &invalidationResult)
 {
-    if (!_valueCallback || _leafOutputs.empty()) {
+    if (_leafOutputs.empty()) {
         TF_DEBUG(EXEC_REQUEST_INVALIDATION).Msg(
             "[%s] %s\n", TF_FUNC_NAME().c_str(),
-            !_valueCallback
-            ? "No value invalidation callback"
-            : "Request has not been prepared");
+            "Request has not been prepared");
         return;
     }
 
     TRACE_FUNCTION();
+
+    if (!_valueCallback) {
+        TF_DEBUG(EXEC_REQUEST_INVALIDATION).Msg(
+            "[%s] %s\n", TF_FUNC_NAME().c_str(),
+            "No value invalidation callback");
+
+        // If the callback is empty, it is still necessary to invalidate 
+        // the schedule if any of the disconnected leaf nodes correspond to 
+        // value keys in this request. However, we can skip building the set 
+        // of invalid indices, since there is no callback to invoke. 
+        _InvalidateScheduleForLeafNodes(
+            invalidationResult.disconnectedLeafNodes);
+        return;
+    }
 
     // For topological edits like disconnected inputs we always invalidate over
     // the entire time range. This is considered new invalidation if the last
@@ -210,16 +222,52 @@ Exec_RequestImpl::DidInvalidateComputedValues(
     ExecRequestIndexSet invalidIndices;
     _InvalidateLeafOutputs(
         isNewlyInvalidInterval,
-        invalidationResult.invalidLeafNodes,
+        invalidationResult.disconnectedLeafNodes,
         &invalidIndices);
+
+    // If any disconnected leaf nodes correspond to value keys in the request, 
+    // invalidate the schedule to signal that it needs to be rebuilt. 
+    if (!invalidIndices.empty()) {
+         _schedule.reset();
+    }
+    
     _InvalidateLeafOutputs(
         isNewlyInvalidInterval,
-        invalidationResult.disconnectedLeafNodes,
+        invalidationResult.invalidLeafNodes,
         &invalidIndices);
 
     // Only invoke the invalidation callback if there are any invalid indices
     // from this request.
     if (!invalidIndices.empty()) {
+        if (ARCH_UNLIKELY(TfDebug::IsEnabled(EXEC_REQUEST_INVALIDATION))) {
+            _OutputInvalidationResultDebugMsg(
+                TF_FUNC_NAME(), invalidIndices, invalidInterval);
+        }
+        TRACE_FUNCTION_SCOPE("value invalidation callback");
+        _valueCallback(invalidIndices, invalidInterval);
+    }
+}
+
+void
+Exec_RequestImpl::DidInvalidateUnknownValues()
+{
+    TRACE_FUNCTION();
+
+    // Gather all indices that don't have a compiled leaf output.
+    ExecRequestIndexSet invalidIndices;
+    for (size_t index = 0; index < _leafOutputs.size(); ++index) {
+        if (!_leafOutputs[index] &&
+            !_lastInvalidatedIndices.IsSet(index)) {
+            invalidIndices.insert(static_cast<int>(index));
+            _lastInvalidatedIndices.Set(index);
+        }
+    }
+
+    // Only invoke the invalidation callback if there are any invalid indices
+    // from this request.
+    if (!invalidIndices.empty()) {
+        static const EfTimeInterval invalidInterval =
+            EfTimeInterval::GetFullInterval();
         if (ARCH_UNLIKELY(TfDebug::IsEnabled(EXEC_REQUEST_INVALIDATION))) {
             _OutputInvalidationResultDebugMsg(
                 TF_FUNC_NAME(), invalidIndices, invalidInterval);
@@ -361,12 +409,18 @@ Exec_RequestImpl::_Compile(
     // avoid repopulating _leafOutputs.
 
     TRACE_FUNCTION();
+    TfAutoMallocTag tag("Exec", __ARCH_PRETTY_FUNCTION__);
+
+    std::vector<const EfLeafNode*> leafNodes;
 
     // Compile the value keys.
-    WorkWithScopedDispatcher([this, valueKeys] (WorkDispatcher &d) {
+    WorkWithScopedDispatcher([this, valueKeys, &leafNodes] (WorkDispatcher &d) {
 
-        d.Run([valueKeys, system = _system, &leafOutputs = _leafOutputs] {
-            leafOutputs = system->_Compile(valueKeys);
+        d.Run([valueKeys, system = _system,
+               &leafOutputs = _leafOutputs, &leafNodes] {
+            auto leafOutputsAndNodes = system->_Compile(valueKeys);
+            leafOutputs = std::move(leafOutputsAndNodes.first);
+            leafNodes = std::move(leafOutputsAndNodes.second);
         });
 
         {
@@ -418,7 +472,7 @@ Exec_RequestImpl::_Compile(
     // We must greedily build the leaf node to index map. When requests are
     // informed of network edits, some leaf nodes may have already been
     // disconnected from their source output.
-    _BuildLeafNodeToIndexMap();
+    _BuildLeafNodeToIndexMap(valueKeys, leafNodes);
 }
 
 void
@@ -478,6 +532,21 @@ Exec_RequestImpl::_Compute()
         _system->_runtime->GetDataManager(), _leafOutputs, _extractors);
 }
 
+Exec_CacheView
+Exec_RequestImpl::_ComputeWithOverrides(
+    ExecValueOverrideVector &&valueOverrides)
+{
+    if (!TF_VERIFY(_system) || !_schedule) {
+        return Exec_CacheView();
+    }
+
+    std::unique_ptr<VdfExecutorInterface> executor =
+        _system->_ComputeWithOverrides(
+            *_schedule, *_computeRequest, std::move(valueOverrides));
+    
+    return Exec_CacheView(std::move(executor), _leafOutputs, _extractors);
+}
+
 bool
 Exec_RequestImpl::_RequiresCompilation() const
 {
@@ -531,7 +600,12 @@ Exec_RequestImpl::_ExpireIndices(const ExecRequestIndexSet &expired)
 void
 Exec_RequestImpl::_Discard()
 {
-    _system->_requestTracker->Remove(this);
+    // If we get here because the system reset its unique_ptr to the request
+    // tracker, the pointer will be null; but in that case, we don't need to
+    // remove this impl from the tracker, since the tracker is being deleted.
+    if (Exec_RequestTracker *const tracker = _system->_requestTracker.get()) {
+        tracker->Remove(this);
+    }
     _system = nullptr;
     TfReset(_leafOutputs);
     TfReset(_extractors);
@@ -541,32 +615,29 @@ Exec_RequestImpl::_Discard()
 }
 
 void
-Exec_RequestImpl::_BuildLeafNodeToIndexMap()
+Exec_RequestImpl::_BuildLeafNodeToIndexMap(
+    TfSpan<const ExecValueKey> valueKeys,
+    const std::vector<const EfLeafNode*> &leafNodes)
 {
-    // We only need to populate this map for client notification, so if there
-    // are no callbacks registered, we can avoid doing the work.
-    if (!_valueCallback && !_timeCallback) {
+    const Exec_Program *const program = _system->_program.get();
+    if (!program) {
         return;
     }
 
     TRACE_FUNCTION();
+    TfAutoMallocTag tag("Exec", __ARCH_PRETTY_FUNCTION__);
 
     // Invalid leaf nodes will need to be converted into indices for client
     // notification. Here, we build a data structure for efficient lookup.
     _leafNodeToIndex.clear();
-    _leafNodeToIndex.reserve(_leafOutputs.size());
-    for (size_t i = 0; i < _leafOutputs.size(); ++i) {
-        const VdfMaskedOutput &sourceOutput = _leafOutputs[i];
-        if (!sourceOutput) {
+    _leafNodeToIndex.reserve(valueKeys.size());
+    for (size_t i = 0; i < valueKeys.size(); ++i) {
+        const EfLeafNode *const leafNode = leafNodes[i];
+        if (!leafNode) {
             continue;
         }
-        for (const VdfConnection *const connection :
-                sourceOutput.GetOutput()->GetConnections()) {
-            const VdfNode &targetNode = connection->GetTargetNode();
-            if (EfLeafNode::IsALeafNode(targetNode)) {
-                _leafNodeToIndex.emplace(targetNode.GetId(), i);
-            }
-        }
+
+        _leafNodeToIndex.emplace(leafNode->GetId(), i);
     }
 }
 
@@ -599,6 +670,24 @@ Exec_RequestImpl::_InvalidateLeafOutputs(
             invalidIndices->insert(index);
         }
         _lastInvalidatedIndices.Set(index); 
+    }
+}
+
+void Exec_RequestImpl::_InvalidateScheduleForLeafNodes(
+    TfSpan<const VdfNode *const> disconnectedLeafNodes)
+{
+    if (disconnectedLeafNodes.empty()) {
+        return;
+    }
+
+    TRACE_FUNCTION();
+
+    for (const VdfNode *const leafNode : disconnectedLeafNodes) {
+        const auto it = _leafNodeToIndex.find(leafNode->GetId());
+        if (it != _leafNodeToIndex.end()) { 
+            _schedule.reset();
+            return;
+        }
     }
 }
 

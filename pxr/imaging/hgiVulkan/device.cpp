@@ -16,6 +16,7 @@
 #include "pxr/base/tf/diagnostic.h"
 #include <iostream>
 
+#include <fstream>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -115,7 +116,7 @@ HgiVulkanDevice::HgiVulkanDevice(HgiVulkanInstance* instance)
             continue;
         }
 
-        if (props.apiVersion < VK_API_VERSION_1_2) continue;
+        if (props.apiVersion < VK_API_VERSION_1_3) continue;
 
         // Try to find a preferred device type. Until we find one, store the
         // first non-preferred device as fallback in case we never find a
@@ -278,6 +279,11 @@ HgiVulkanDevice::HgiVulkanDevice(HgiVulkanInstance* instance)
         extensions.push_back(VK_KHR_LINE_RASTERIZATION_EXTENSION_NAME);
     }
 
+    // Allow use of host image copy
+    if (IsSupportedExtension(VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME)) {
+        extensions.push_back(VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME);
+    }
+
     // This extension is needed to allow the viewport to be flipped in Y so that
     // shaders and vertex data can remain the same between opengl and vulkan.
     extensions.push_back(VK_KHR_MAINTENANCE1_EXTENSION_NAME);
@@ -336,6 +342,20 @@ HgiVulkanDevice::HgiVulkanDevice(HgiVulkanInstance* instance)
     vulkan11Features.pNext = features2.pNext;
     features2.pNext = &vulkan11Features;
 
+    VkPhysicalDeviceVulkan12Features vulkan12Features =
+        {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    vulkan12Features.timelineSemaphore =
+        _capabilities->vkVulkan12Features.timelineSemaphore;
+    vulkan12Features.pNext = features2.pNext;
+    features2.pNext = &vulkan12Features;
+
+    VkPhysicalDeviceVulkan13Features vulkan13Features =
+        {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    vulkan13Features.shaderDemoteToHelperInvocation =
+        _capabilities->vkVulkan13Features.shaderDemoteToHelperInvocation;
+    vulkan13Features.pNext = features2.pNext;
+    features2.pNext = &vulkan13Features;
+
     // Vertex attribute divisor features ext
     VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT vertexAttributeDivisorFeatures
     { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT };
@@ -365,48 +385,44 @@ HgiVulkanDevice::HgiVulkanDevice(HgiVulkanInstance* instance)
         features2.pNext = &lineRasterFeatures;
     }
 
-    VkPhysicalDeviceVulkan12Features vulkan12Features = {};
-    vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-    vulkan12Features.bufferDeviceAddress = true;
-    vulkan12Features.timelineSemaphore = true;
-    vulkan12Features.descriptorIndexing = true;
-    vulkan12Features.runtimeDescriptorArray = true;
-    vulkan12Features.shaderSampledImageArrayNonUniformIndexing = true;
-    // Required for buffer_reference blocks using the GLSL "scalar" layout qualifier
-    // (e.g. Aurora's ray tracing InstanceData.glsl Positions/Normals/etc. buffers,
-    // vec3[] with 12-byte stride). Without this, vkCreateShaderModule's spirv-val
-    // pass only allows the weaker "relaxed block layout" rules (16-byte-aligned
-    // array strides), rejecting the shader even though it correctly declares
-    // #extension GL_EXT_scalar_block_layout and the SPIR-V module has the matching
-    // capability (VUID-VkShaderModuleCreateInfo-pCode-08737).
-    vulkan12Features.scalarBlockLayout = true;
+    // Aurora ray tracing: buffer device addresses, bindless descriptor arrays
+    // and the GLSL scalar block layout used by InstanceData.glsl buffers
+    // (vec3[] with 12-byte stride, VUID-VkShaderModuleCreateInfo-pCode-08737).
+    vulkan12Features.bufferDeviceAddress = VK_TRUE;
+    vulkan12Features.descriptorIndexing = VK_TRUE;
+    vulkan12Features.runtimeDescriptorArray = VK_TRUE;
+    vulkan12Features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+    vulkan12Features.scalarBlockLayout = VK_TRUE;
 
-    vulkan12Features.pNext = &features2;
-
-    VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingPipelineFeatures;
-    rayTracingPipelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
-    rayTracingPipelineFeatures.rayTracingPipelineTraceRaysIndirect = VK_FALSE;
-    rayTracingPipelineFeatures.rayTracingPipelineShaderGroupHandleCaptureReplay = VK_FALSE;
-    rayTracingPipelineFeatures.rayTracingPipelineShaderGroupHandleCaptureReplayMixed = VK_FALSE;
-    rayTracingPipelineFeatures.rayTraversalPrimitiveCulling = VK_FALSE;
-    rayTracingPipelineFeatures.pNext = &vulkan12Features;
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingPipelineFeatures {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR };
     rayTracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
+    rayTracingPipelineFeatures.pNext = features2.pNext;
+    features2.pNext = &rayTracingPipelineFeatures;
 
-    VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures;
-    accelerationStructureFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
-    accelerationStructureFeatures.pNext = &rayTracingPipelineFeatures;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR };
     accelerationStructureFeatures.accelerationStructure = VK_TRUE;
     accelerationStructureFeatures.accelerationStructureCaptureReplay = VK_TRUE;
-    accelerationStructureFeatures.accelerationStructureIndirectBuild = VK_FALSE;
-    accelerationStructureFeatures.accelerationStructureHostCommands = VK_FALSE;
-    accelerationStructureFeatures.descriptorBindingAccelerationStructureUpdateAfterBind = VK_FALSE;
+    accelerationStructureFeatures.pNext = features2.pNext;
+    features2.pNext = &accelerationStructureFeatures;
 
-    VkDeviceCreateInfo createInfo = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+    VkPhysicalDeviceHostImageCopyFeaturesEXT hostImageCopyFeatures {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES_EXT
+    };
+    if (IsSupportedExtension(VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME)) {
+        hostImageCopyFeatures.hostImageCopy =
+            _capabilities->supportsHostImageCopy;
+        hostImageCopyFeatures.pNext = features2.pNext;
+        features2.pNext = &hostImageCopyFeatures;
+    }
+
+    VkDeviceCreateInfo createInfo = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     createInfo.queueCreateInfoCount = 1;
     createInfo.pQueueCreateInfos = &queueInfo;
     createInfo.ppEnabledExtensionNames = extensions.data();
     createInfo.enabledExtensionCount = (uint32_t)extensions.size();
-    createInfo.pNext = &accelerationStructureFeatures;
+    createInfo.pNext = &features2;
 
     HGIVULKAN_VERIFY_VK_RESULT(
         vkCreateDevice(
@@ -435,21 +451,21 @@ HgiVulkanDevice::HgiVulkanDevice(HgiVulkanInstance* instance)
     //
 
     vkCreateRenderPass2KHR = (PFN_vkCreateRenderPass2KHR)
-    vkGetDeviceProcAddr(_vkDevice, "vkCreateRenderPass2KHR");
+        vkGetDeviceProcAddr(_vkDevice, "vkCreateRenderPass2KHR");
 
     if (_capabilities->supportsNativeInterop) {
 #if defined(VK_USE_PLATFORM_WIN32_KHR)
         vkGetMemoryWin32HandleKHR = (PFN_vkGetMemoryWin32HandleKHR)
-        vkGetDeviceProcAddr(_vkDevice, "vkGetMemoryWin32HandleKHR");
+            vkGetDeviceProcAddr(_vkDevice, "vkGetMemoryWin32HandleKHR");
 
         vkGetSemaphoreWin32HandleKHR = (PFN_vkGetSemaphoreWin32HandleKHR)
-        vkGetDeviceProcAddr(_vkDevice, "vkGetSemaphoreWin32HandleKHR");
+            vkGetDeviceProcAddr(_vkDevice, "vkGetSemaphoreWin32HandleKHR");
 #elif defined(VK_USE_PLATFORM_XLIB_KHR)
         vkGetMemoryFdKHR = (PFN_vkGetMemoryFdKHR)
-        vkGetDeviceProcAddr(_vkDevice, "vkGetMemoryFdKHR");
+            vkGetDeviceProcAddr(_vkDevice, "vkGetMemoryFdKHR");
 
         vkGetSemaphoreFdKHR = (PFN_vkGetSemaphoreFdKHR)
-        vkGetDeviceProcAddr(_vkDevice, "vkGetSemaphoreFdKHR");
+            vkGetDeviceProcAddr(_vkDevice, "vkGetSemaphoreFdKHR");
 #elif defined(VK_USE_PLATFORM_METAL_EXT)
 #endif
     }
@@ -463,6 +479,13 @@ HgiVulkanDevice::HgiVulkanDevice(HgiVulkanInstance* instance)
     vkGetRayTracingShaderGroupHandlesKHR = (PFN_vkGetRayTracingShaderGroupHandlesKHR)(vkGetDeviceProcAddr(_vkDevice, "vkGetRayTracingShaderGroupHandlesKHR"));
     vkCmdTraceRaysKHR = (PFN_vkCmdTraceRaysKHR)(vkGetDeviceProcAddr(_vkDevice, "vkCmdTraceRaysKHR"));
     
+    if (_capabilities->supportsHostImageCopy) {
+        vkTransitionImageLayoutEXT = (PFN_vkTransitionImageLayoutEXT)
+            vkGetDeviceProcAddr(_vkDevice, "vkTransitionImageLayoutEXT");
+        vkCopyMemoryToImageEXT = (PFN_vkCopyMemoryToImageEXT)
+            vkGetDeviceProcAddr(_vkDevice, "vkCopyMemoryToImageEXT");
+    }
+
     //
     // Memory allocator
     //
@@ -657,9 +680,9 @@ const VkPhysicalDeviceAccelerationStructureFeaturesKHR& HgiVulkanDevice::GetAcce
 void
 HgiVulkanDevice::WaitForIdle()
 {
-    HGIVULKAN_VERIFY_VK_RESULT(
-        vkDeviceWaitIdle(_vkDevice)
-    );
+    // HgiVulkan only uses a single command queue at the moment,
+    // so we flush that queue and wait.
+    GetCommandQueue()->Flush(HgiSubmitWaitTypeWaitUntilCompleted);
 }
 
 bool
@@ -674,5 +697,17 @@ HgiVulkanDevice::IsSupportedExtension(const char* extensionName) const
     return false;
 }
 
+void
+HgiVulkanDevice::DumpMemoryStats() const
+{
+    char* statsString;
+    vmaBuildStatsString(_vmaAllocator, &statsString, true);
+    
+    std::fstream output("VmaStatsOut.json", std::ios::out);
+    output << statsString;
+    output.close();
+
+    vmaFreeStatsString(_vmaAllocator, statsString);
+}
 
 PXR_NAMESPACE_CLOSE_SCOPE

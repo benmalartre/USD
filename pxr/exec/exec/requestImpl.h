@@ -11,7 +11,7 @@
 
 #include "pxr/exec/exec/api.h"
 #include "pxr/exec/exec/request.h"
-#include "pxr/exec/exec/types.h"
+#include "pxr/exec/exec/valueOverride.h"
 
 #include "pxr/base/tf/bits.h"
 #include "pxr/base/tf/pxrTslRobinMap/robin_map.h"
@@ -24,6 +24,7 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+class EfLeafNode;
 class EfTime;
 struct Exec_AttributeValueInvalidationResult;
 class Exec_CacheView;
@@ -64,6 +65,11 @@ public:
     void DidInvalidateComputedValues(
         const Exec_DisconnectedInputsInvalidationResult &invalidationResult);
 
+    /// Notify the request to invalidate value keys that don't have a compiled
+    /// leaf node.
+    ///
+    void DidInvalidateUnknownValues();
+
     /// Notify the request of time having changed.
     void DidChangeTime(
         const Exec_TimeChangeInvalidationResult &invalidationResult);
@@ -100,6 +106,13 @@ protected:
     EXEC_API
     Exec_CacheView _Compute();
 
+    /// Computes the value keys in the request in the presence of the provided
+    /// \p valueOverrides.
+    ///
+    EXEC_API
+    Exec_CacheView _ComputeWithOverrides(
+        ExecValueOverrideVector &&valueOverrides);
+
     /// Returns true if the request needs to be compiled.
     ///
     /// A request may skip compilation if its schedule is up-to-date and there
@@ -127,7 +140,9 @@ protected:
 
 private:
     // Ensures the _leafNodeToIndex map is up-to-date.
-    void _BuildLeafNodeToIndexMap();
+    void _BuildLeafNodeToIndexMap(
+        TfSpan<const ExecValueKey> valueKeys,
+        const std::vector<const EfLeafNode*> &leafNodes);
 
     // Turns invalid leaf nodes into a set of requested - and not previously
     // invalidated - indices.
@@ -136,6 +151,12 @@ private:
         bool isNewlyInvalidInterval,
         TfSpan<const VdfNode *const> leafNodes,
         ExecRequestIndexSet *invalidIndices);
+
+    // Resets the schedule if any there are any topological network edits to 
+    // leaf nodes that are referenced in this request. 
+    //
+    void _InvalidateScheduleForLeafNodes(
+        TfSpan<const VdfNode *const> disconnectedLeafNodes);
 
 private:
     // The system that issued this request.

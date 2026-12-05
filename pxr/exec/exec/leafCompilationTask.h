@@ -23,6 +23,7 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+class EfLeafNode;
 class Exec_CompilationState;
 
 /// Leaf compilation task for compiling requested outputs.
@@ -37,16 +38,20 @@ public:
     Exec_LeafCompilationTask(
         Exec_CompilationState &compilationState,
         const ExecValueKey &valueKey,
-        VdfMaskedOutput *leafOutput)
+        VdfMaskedOutput *leafOutput,
+        const EfLeafNode **leafNode)
         : Exec_CompilationTask(compilationState)
         , _valueKey(valueKey)
         , _leafOutput(leafOutput)
+        , _leafNode(leafNode)
     {}
 
 private:
     void _Compile(
         Exec_CompilationState &compilationState,
         TaskPhases &taskPhases) override;
+
+    void _Interrupt(Exec_CompilationState &compilationState) override;
 
     // The value key for the requested output.
     const ExecValueKey _valueKey;
@@ -69,6 +74,9 @@ private:
 
     // Pointer to the leaf output to be populated by this task.
     VdfMaskedOutput *const _leafOutput;
+
+    // Pointer to the leaf node to be compiled by this task.
+    const EfLeafNode **const _leafNode;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

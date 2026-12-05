@@ -15,7 +15,6 @@
 #include "pxr/imaging/hd/version.h"
 
 #include "pxr/imaging/glf/simpleLightingContext.h"
-#include "pxr/base/tf/declarePtrs.h"
 
 #include <memory>
 #include <string>
@@ -31,8 +30,6 @@ using HdStSimpleLightingShaderSharedPtr =
     std::shared_ptr<class HdStSimpleLightingShader>;
 using HdRenderPassAovBindingVector = std::vector<HdRenderPassAovBinding>;
 
-TF_DECLARE_REF_PTRS(GlfBindingMap);
-
 /// \class HdStSimpleLightingShader
 ///
 /// A shader that supports simple lighting functionality.
@@ -41,7 +38,7 @@ class HdStSimpleLightingShader : public HdStLightingShader
 {
 public:
     HDST_API
-    HdStSimpleLightingShader();
+    HdStSimpleLightingShader(const Hgi* hgi);
     HDST_API
     ~HdStSimpleLightingShader() override;
 
@@ -129,6 +126,18 @@ public:
         return _shadowAovBindings;
     }
 
+    HDST_API
+    void SetDomeLightCubemapTargetMemory(unsigned int targetMemoryMB);
+
+    HDST_API
+    void SetMaxLights(uint32_t maxLights);
+
+    // Limit set based to half the max samplers allowed by selected Hgi backend.
+    HDST_API
+    uint32_t GetMaxShadows() const {
+        return _maxShadows;
+    }
+
 private:
     void _AllocateShadowTextures(
         HdStResourceRegistry* const resourceRegistry,
@@ -136,7 +145,6 @@ private:
     void _CleanupAovBindings();
 
     GlfSimpleLightingContextRefPtr _lightingContext; 
-    bool _useLighting;
     std::unique_ptr<class HioGlslfx> _glslfx;
 
     // Lexicographic ordering for stable output between runs.
@@ -152,6 +160,10 @@ private:
     NamedTextureHandleVector _namedTextureHandles;
 
     NamedTextureHandleVector _domeLightTextureHandles;
+
+    // Maximum target memory of computed dome light cubemap texture (in MB)
+    unsigned int _domeLightCubemapTargetMemoryMB;
+    
     NamedTextureHandle _shadowTextureHandle;
     
     HdSt_MaterialParamVector _lightTextureParams;
@@ -161,6 +173,11 @@ private:
     HdRenderPassAovBindingVector _shadowAovBindings;
 
     std::vector<HdStPooledRenderBufferUniquePtr> _shadowBuffers;
+
+    HdStPooledRenderBufferUniquePtr _shadowBufferFallback;
+
+    uint32_t _maxLights;
+    uint32_t _maxShadows;
 };
 
 

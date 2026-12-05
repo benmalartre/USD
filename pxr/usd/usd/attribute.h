@@ -397,8 +397,14 @@ public:
     /// If this function returns false, it is certain that this attribute's
     /// value remains constant over time.
     ///
+    /// Note that this function determines whether this attribute's value may
+    /// change in response to changes in numeric time values, but it may return
+    /// false when resolving at a numeric time and resolving at the default time
+    /// might result in different values. In that regard, this function differs
+    /// from UsdResolveInfo::ValueSourceMightBeTimeVarying.
+    ///
     /// This function checks if the attribute either has more than 1 time
-    /// samples or is spline valued. Which is more efficient than actually
+    /// samples or is spline valued, which is more efficient than actually
     /// counting the time samples or evaluating the spline, both of which
     /// are potentially expensive operations.
     USD_API
@@ -475,19 +481,39 @@ public:
     USD_API
     bool Get(VtValue* value, UsdTimeCode time = UsdTimeCode::Default()) const;
 
+    /// If this attribute is a builtin attribute with a fallback value provided
+    /// by a schema, fetch that value and return true. Otherwise return false.
+    template <typename T>
+    bool GetFallbackValue(T* value) const {
+        static_assert(!std::is_const<T>::value);
+        static_assert(SdfValueTypeTraits<T>::IsValueType);
+        UsdPrimDefinition::Attribute attrDef =
+            _GetStage()->_GetSchemaAttribute(*this);
+        return attrDef && attrDef.GetFallbackValue<T>(value);
+    }
+
+    /// \overload 
+    /// Type-erased accessor for getting the fallback value.
+    USD_API
+    bool GetFallbackValue(VtValue* value) const;
+
     /// Perform value resolution to determine the source of the resolved
     /// value of this attribute at the requested UsdTimeCode \p time.
     USD_API
     UsdResolveInfo
     GetResolveInfo(UsdTimeCode time) const;
 
-    /// Perform value resolution to determine the source of the resolved
-    /// value of this attribute at any non-default time. 
+    /// Perform value resolution to determine the proximal source of the
+    /// resolved value of this attribute at any non-default time.
     ///
-    /// Often (i.e. unless the attribute is affected by 
-    /// \ref Usd_Page_ValueClips "Value Clips") the source of the resolved value
+    /// Often (i.e. unless the attribute is affected by \ref Usd_Page_ValueClips
+    /// "Value Clips" or the authored values are composing value types like
+    /// VtArrayEdits or SdfPathExpressions) the source of the resolved value
     /// does not vary over time. See UsdAttributeQuery as an example that takes
-    /// advantage of this quality of value resolution.
+    /// advantage of this quality of value resolution.  Call the
+    /// GetResolveInfo() overload that takes a `time` to get a more complete
+    /// picture, and see UsdResolveInfo::GetSource() for more information.
+    /// 
     USD_API
     UsdResolveInfo
     GetResolveInfo() const;
@@ -526,21 +552,26 @@ public:
     USD_API
     bool Set(const VtValue& value, UsdTimeCode time = UsdTimeCode::Default()) const;
 
-    /// Returns true if this attribute has a spline as the strongest value
-    /// source.
+    /// Returns true if this attribute has a spline or value clips with
+    /// an underlying spline format as the strongest value source.
     USD_API
     bool HasSpline() const;
 
     /// Returns a copy of the resolved spline if the spline is the strongest value
-    /// source.
+    /// source, or if value clips with underlying data format spline is the
+    /// strongest value source.
     ///
     /// If the strongest opinion is not a spline, returns an empty spline.
+    ///
+    /// When the strongest value source is value clips, this function returns
+    /// a spline built from the splines authored in clips.
     USD_API
     TsSpline GetSpline() const;
 
-    /// Set the spline using the current edit target.
+    /// Set the spline using the current edit target, authoring a spline as
+    /// a local opinion to the corresponding attribute.
     USD_API
-    bool SetSpline(const TsSpline &spline);
+    bool SetSpline(const TsSpline &spline) const;
 
     /// Clears the authored default value, all time samples and spline for this
     /// attribute at the current EditTarget and returns true on success.
@@ -772,6 +803,8 @@ public:
     /// be the combination of all its entries as specified across all relevant
     /// opinions. Overrides occur per-entry rather than the dictionary as a
     /// whole.
+    ///
+    /// Dictionary values that are empty VtValue are invalid.
     ///
     /// \sa GetSoftLimits(), GetHardLimits() for more convenient validation,
     /// editing, and look-up API

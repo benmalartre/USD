@@ -1,9 +1,14 @@
 </> type = 
+	[__usdUpAxis]
+		[upAxis]
+			Z
 	[sceneGlobals]
 		[endTimeCode]
 			0
 		[startTimeCode]
 			0
+		[timeCodesPerSecond]
+			24
 	[system]
 		[assetResolution]
 			[resolverContext]
@@ -19,10 +24,6 @@
 	[primOrigin]
 		[scenePath]
 			HdPrimOriginSchema::OriginPath(/CoordSys)
-	[primvars]
-	[purpose]
-		[fallback]
-			geometry
 </CoordSys/modelSpace> type = 
 	[__usdPrimInfo]
 		[isLoaded]
@@ -34,10 +35,6 @@
 	[primOrigin]
 		[scenePath]
 			HdPrimOriginSchema::OriginPath(/CoordSys/modelSpace)
-	[primvars]
-	[purpose]
-		[fallback]
-			geometry
 </CoordSys/worldSpace> type = 
 	[__usdPrimInfo]
 		[isLoaded]
@@ -46,13 +43,20 @@
 			def
 		[typeName]
 			Xform
+	[geomXformVectors]
+		[pivot]
+			(0, 0, 0)
+		[rotation]
+			(0, 0, 0)
+		[rotationOrder]
+			RotationOrderXYZ
+		[scale]
+			(1, 1, 1)
+		[translation]
+			(4, 5, 6)
 	[primOrigin]
 		[scenePath]
 			HdPrimOriginSchema::OriginPath(/CoordSys/worldSpace)
-	[primvars]
-	[purpose]
-		[fallback]
-			geometry
 	[xform]
 		[matrix]
 			( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (4, 5, 6, 1) )
@@ -69,10 +73,6 @@
 	[primOrigin]
 		[scenePath]
 			HdPrimOriginSchema::OriginPath(/Geom)
-	[primvars]
-	[purpose]
-		[fallback]
-			geometry
 </Geom/Subdiv> type = mesh
 	[__usdPrimInfo]
 		[apiSchemas]
@@ -140,8 +140,6 @@
 				vertex
 			[primvarValue]
 				[(0, 1), (0.4, 1), (0, 0), (0.4, 0)]
-			[role]
-				
 		[points]
 			[interpolation]
 				vertex
@@ -149,9 +147,6 @@
 				[(-2, -2, -2), (2, -2, -2), (-2, -2, 2), (2, -2, 2)]
 			[role]
 				point
-	[purpose]
-		[fallback]
-			geometry
 	[usdMaterialBindings]
 		[preview]
 			[0]
@@ -160,6 +155,28 @@
 						weakerThanDescendants
 					[materialPath]
 						/Materials/MyMaterial
+</Geom/XformWithPivot> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[specifier]
+			def
+		[typeName]
+			Xform
+	[geomXformVectors]
+		[pivot]
+			(123, 456, 789)
+		[rotation]
+			(0, 0, 0)
+		[rotationOrder]
+			RotationOrderXYZ
+		[scale]
+			(1, 1, 1)
+		[translation]
+			(0, 0, 0)
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(/Geom/XformWithPivot)
 </Materials> type = 
 	[__usdPrimInfo]
 		[isLoaded]
@@ -171,10 +188,6 @@
 	[primOrigin]
 		[scenePath]
 			HdPrimOriginSchema::OriginPath(/Materials)
-	[primvars]
-	[purpose]
-		[fallback]
-			geometry
 </Materials/MyMaterial> type = material
 	[__usdPrimInfo]
 		[isLoaded]
@@ -197,8 +210,6 @@
 						HwPrimvar_1
 					[parameters]
 						[varname]
-							[colorSpace]
-								
 							[typeName]
 								token
 							[value]
@@ -258,8 +269,6 @@
 						AbsFloat_1
 					[parameters]
 						[input]
-							[colorSpace]
-								
 							[typeName]
 								float
 							[value]
@@ -270,8 +279,6 @@
 						HwPrimvar_1
 					[parameters]
 						[varname]
-							[colorSpace]
-								
 							[typeName]
 								token
 							[value]
@@ -321,4 +328,250 @@
 	[primOrigin]
 		[scenePath]
 			HdPrimOriginSchema::OriginPath(/Materials/MyMaterial)
-	[primvars]
+</NestedNativeInstances> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[specifier]
+			def
+		[typeName]
+			Xform
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(/NestedNativeInstances)
+</NestedNativeInstances/NestedSpheres> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[niPrototypePath]
+			/__Prototype_1
+		[specifier]
+			def
+		[typeName]
+			Xform
+	[geomXformVectors]
+		[pivot]
+			(0, 0, 0)
+		[rotation]
+			(0, 0, 0)
+		[rotationOrder]
+			RotationOrderXYZ
+		[scale]
+			(1, 1, 1)
+		[translation]
+			(0, 0, 0)
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(/NestedNativeInstances/NestedSpheres)
+	[xform]
+		[matrix]
+			( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+		[resetXformStack]
+			0
+</NestedNativeInstances/NestedSpheres_Expanded> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[specifier]
+			def
+		[typeName]
+			Xform
+	[geomXformVectors]
+		[pivot]
+			(0, 0, 0)
+		[rotation]
+			(0, 0, 0)
+		[rotationOrder]
+			RotationOrderXYZ
+		[scale]
+			(1, 1, 1)
+		[translation]
+			(0, 1, 0)
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(/NestedNativeInstances/NestedSpheres_Expanded)
+	[xform]
+		[matrix]
+			( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1) )
+		[resetXformStack]
+			0
+</NestedNativeInstances/NestedSpheres_Expanded/SphereInstance_1> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[specifier]
+			def
+		[typeName]
+			Xform
+	[geomXformVectors]
+		[pivot]
+			(0, 0, 0)
+		[rotation]
+			(0, 0, 0)
+		[rotationOrder]
+			RotationOrderXYZ
+		[scale]
+			(0.5, 0.5, 0.5)
+		[translation]
+			(-0.1, -0.1, 0)
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(/NestedNativeInstances/NestedSpheres_Expanded/SphereInstance_1)
+	[xform]
+		[matrix]
+			( (0.5, 0, 0, 0), (0, 0.5, 0, 0), (0, 0, 0.5, 0), (-0.1, -0.1, 0, 1) )
+		[resetXformStack]
+			0
+</NestedNativeInstances/NestedSpheres_Expanded/SphereInstance_1/Geom> type = sphere
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[specifier]
+			def
+		[typeName]
+			Sphere
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(/NestedNativeInstances/NestedSpheres_Expanded/SphereInstance_1/Geom)
+	[sphere]
+		[radius]
+			1
+</NestedNativeInstances/NestedSpheres_Expanded/SphereInstance_2> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[specifier]
+			def
+		[typeName]
+			Xform
+	[geomXformVectors]
+		[pivot]
+			(0, 0, 0)
+		[rotation]
+			(0, 0, 0)
+		[rotationOrder]
+			RotationOrderXYZ
+		[scale]
+			(0.5, 0.5, 0.5)
+		[translation]
+			(0.1, -0.1, 0)
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(/NestedNativeInstances/NestedSpheres_Expanded/SphereInstance_2)
+	[xform]
+		[matrix]
+			( (0.5, 0, 0, 0), (0, 0.5, 0, 0), (0, 0, 0.5, 0), (0.1, -0.1, 0, 1) )
+		[resetXformStack]
+			0
+</NestedNativeInstances/NestedSpheres_Expanded/SphereInstance_2/Geom> type = sphere
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[specifier]
+			def
+		[typeName]
+			Sphere
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(/NestedNativeInstances/NestedSpheres_Expanded/SphereInstance_2/Geom)
+	[sphere]
+		[radius]
+			1
+</__Prototype_1> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[isNiPrototype]
+			1
+		[specifier]
+			def
+		[typeName]
+			
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(.)
+</__Prototype_1/SphereInstance_1> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[niPrototypePath]
+			/__Prototype_2
+		[specifier]
+			def
+		[typeName]
+			Xform
+	[geomXformVectors]
+		[pivot]
+			(0, 0, 0)
+		[rotation]
+			(0, 0, 0)
+		[rotationOrder]
+			RotationOrderXYZ
+		[scale]
+			(0.5, 0.5, 0.5)
+		[translation]
+			(-0.1, -0.1, 0)
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(SphereInstance_1)
+	[xform]
+		[matrix]
+			( (0.5, 0, 0, 0), (0, 0.5, 0, 0), (0, 0, 0.5, 0), (-0.1, -0.1, 0, 1) )
+		[resetXformStack]
+			0
+</__Prototype_1/SphereInstance_2> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[niPrototypePath]
+			/__Prototype_2
+		[specifier]
+			def
+		[typeName]
+			Xform
+	[geomXformVectors]
+		[pivot]
+			(0, 0, 0)
+		[rotation]
+			(0, 0, 0)
+		[rotationOrder]
+			RotationOrderXYZ
+		[scale]
+			(0.5, 0.5, 0.5)
+		[translation]
+			(0.1, -0.1, 0)
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(SphereInstance_2)
+	[xform]
+		[matrix]
+			( (0.5, 0, 0, 0), (0, 0.5, 0, 0), (0, 0, 0.5, 0), (0.1, -0.1, 0, 1) )
+		[resetXformStack]
+			0
+</__Prototype_2> type = 
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[isNiPrototype]
+			1
+		[specifier]
+			def
+		[typeName]
+			
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(.)
+</__Prototype_2/Geom> type = sphere
+	[__usdPrimInfo]
+		[isLoaded]
+			1
+		[specifier]
+			def
+		[typeName]
+			Sphere
+	[primOrigin]
+		[scenePath]
+			HdPrimOriginSchema::OriginPath(Geom)
+	[sphere]
+		[radius]
+			1

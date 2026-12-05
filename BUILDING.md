@@ -33,9 +33,9 @@ Some examples:
 #### On Linux
 
 ```bash
-cmake                                       \
--DTBB_ROOT_DIR=/path/to/tbb                 \
--DOPENSUBDIV_ROOT_DIR=/path/to/opensubdiv   \
+cmake                                                       \
+-DTBB_ROOT_DIR=/path/to/tbb                                 \
+-DOpenSubdiv_DIR=/path/to/opensubdiv/lib/cmake/OpenSubdiv   \
 /path/to/USD/source
 
 cmake --build . --target install -- -j <NUM_CORES>
@@ -46,10 +46,10 @@ cmake --build . --target install -- -j <NUM_CORES>
 The following will generate an Xcode project that can be used to build USD.
 
 ```bash
-cmake                                       \
--G "Xcode"                                  \
--DTBB_ROOT_DIR=/path/to/tbb                 \
--DOPENSUBDIV_ROOT_DIR=/path/to/opensubdiv   \
+cmake                                                       \
+-G "Xcode"                                                  \
+-DTBB_ROOT_DIR=/path/to/tbb                                 \
+-DOpenSubdiv_DIR=/path/to/opensubdiv/lib/cmake/OpenSubdiv   \
 /path/to/USD/source
 
 cmake --build . --target install -- -j <NUM_CORES>
@@ -61,10 +61,10 @@ The following will generate a Visual Studio 2017 solution that can be used to
 build USD.
 
 ```cmd.exe
-"C:\Program Files\CMake\bin\cmake.exe"      ^
--G "Visual Studio 15 2017 Win64"            ^
--DTBB_ROOT_DIR=C:\path\to\tbb               ^
--DOPENSUBDIV_ROOT_DIR=C:\path\to\opensubdiv ^
+"C:\Program Files\CMake\bin\cmake.exe"                      ^
+-G "Visual Studio 15 2017 Win64"                            ^
+-DTBB_ROOT_DIR=C:\path\to\tbb                               ^
+-DOpenSubdiv_DIR=/path/to/opensubdiv/lib/cmake/OpenSubdiv   ^
 \path\to\USD\source
 
 cmake --build . --target install -- /m:%NUMBER_OF_PROCESSORS%
@@ -77,6 +77,43 @@ For other versions of Visual Studio, use the following cmake arguments:
 
 For more information on Visual Studio generators for cmake, see 
 [Visual Studio Generators](https://cmake.org/cmake/help/latest/manual/cmake-generators.7.html#visual-studio-generators).
+
+
+#### WebAssembly
+
+To produce a Wasm build, you will first need to
+[download and install the Emscripten Compiler Toolchain](https://emscripten.org/docs/getting_started/downloads.html).
+
+USD requires oneTBB, which can be built for 32 and 64 bit wasm out of the box.
+Begin by [Downloading](https://github.com/oneapi-src/oneTBB/archive/refs/tags/v2021.12.0.zip),
+building for Wasm, and installing the library.
+
+Next build USD:
+```bash
+emcmake cmake \
+    -DCMAKE_INSTALL_PREFIX="/path/to/build/openusd_wasm" \
+    -DCMAKE_PREFIX_PATH="/path/to/build/openusd_wasm" \
+    -DPXR_BUILD_TESTS=ON \
+    -DPXR_BUILD_EXAMPLES=OFF \
+    -DPXR_BUILD_IMAGING=OFF \
+    -DCMAKE_FIND_ROOT_PATH="/path/to/build/tbb_wasm" \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_CXX_FLAGS="-pthread --use-port=zlib" \
+    -DCMAKE_C_FLAGS="-pthread --use-port=zlib" \
+    -DCMAKE_EXE_LINKER_FLAGS="-pthread" \
+    "/path/to/src/OpenUSD"
+
+emmake cmake --build . --config Release --target install -j 8
+```
+
+By default, 32 bit Wasm is built.  To produce 64 bit output, ensure that
+`-sMEMORY64=1` is appended to `CMAKE_C_FLAGS` above. Additionally, ensure that
+you have built a Wasm64 version of oneTBB as well.
+
+When performing a Wasm build, resource files will be embedded in the resulting
+binary as part of the linking process.  These files, which consist of the
+`plugInfo.json` files required for the usd library to correctly load types
+and schemas are placed under `/usd` in the virtual file system.
 
 ## Optional Components
 
@@ -96,6 +133,31 @@ Please refer to [VERSIONS.md](VERSIONS.md) for supported Python versions.
 
 Support for Python can optionally be disabled by specifying the cmake flag
 `PXR_ENABLE_PYTHON_SUPPORT=FALSE`.
+
+By default, Python bindings are installed into the standard Python site-packages
+directory under `CMAKE_INSTALL_PREFIX`. This directory varies depending on the
+platform and version of Python used to build USD:
+
+- Linux / macOS:
+  - `<prefix>/lib/pythonX.Y/site-packages`
+
+- Windows:
+  - `<prefix>/Lib/site-packages`
+
+To install into a custom directory instead, set `PXR_PYTHON_INSTALL_DIR` to a
+path relative to `CMAKE_INSTALL_PREFIX` or to an absolute path.  For example,
+to restore the layout used by older USD releases:
+
+```
+-DPXR_PYTHON_INSTALL_DIR=lib/python
+```
+
+Python must be set up to discover the bindings in order to use them and the
+components that depend on them. This is typically done by adding the install
+directory to the `PYTHONPATH` environment variable. Note that with the default
+settings, no additional configuration is required if USD is built into a
+virtualenv (i.e., `CMAKE_INSTALL_PREFIX` is set to the virtual environment's
+root directory).
 
 ##### OpenGL
 
@@ -280,9 +342,9 @@ cmake.
 
 The additional dependencies that must be supplied when invoking cmake are:
 
-| Dependency Name       | Description                                 |
-| --------------        | -----------------------------------         |
-| EMBREE_LOCATION       | The root path to an embree library install. |
+| Dependency Name    | Description                                                 |
+| ------------------ |-----------------------------------------------------------  |
+| Embree_DIR         | Path to the CMake package config of an Embree install.      |
 
 See [3rd Party Library and Application Versions](VERSIONS.md) for version information.
 
@@ -325,11 +387,7 @@ The additional dependencies that must be supplied when invoking cmake are:
 | Dependency Name                   | Description                                       |
 | ----------------------------------|-------------------------------------------------- |
 | ALEMBIC_DIR                       | The location of [Alembic](https://https://github.com/alembic/alembic)   | 
-| OPENEXR_LOCATION                  | The location of [OpenEXR](http://www.openexr.com) |
-| Imath_DIR (If not using OpenEXR)  | Path to the CMake package config of a Imath SDK install. (With OpenEXR 3+, Imath can be used explicitly instead of OpenEXR.)|
-
-Either OpenEXR or Imath is required depending on which library is used by the
-Alembic library specified in ALEMBIC_DIR.
+| Imath_DIR                         | Path to the CMake package config of a Imath SDK install. |
 
 See [3rd Party Library and Application Versions](VERSIONS.md) for version information.
 
@@ -351,6 +409,17 @@ when invoking cmake. This plugin is compatible with Draco 1.3.4. The additional 
 | Dependency Name    | Description                              | Version |
 | ------------------ |----------------------------------------  | ------- |
 | DRACO_ROOT         | The root path to a Draco SDK install.    | 1.3.4   |
+
+##### AOMedia Polygonal Mesh Coding
+
+Enable the [AOMedia](https://aomedia.org/) Polygonal Mesh Coding (PMC) library in the build by specifying the cmake flag `PXR_BUILD_PMC_PLUGIN=TRUE`
+when invoking cmake. This library provides support for compressed mesh data using the AOMedia Polygonal Mesh Coding compression algorithm.
+
+The additional dependencies that must be supplied when invoking cmake are:
+
+| Dependency Name    | Description                              |
+| ------------------ |----------------------------------------  |
+| PMC_ROOT           | The root path to a PMC SDK install.     |
 
 ## Tests
 
@@ -465,6 +534,26 @@ Will generate pxrusdGeom.so on Linux, pxrusdGeom.dll on Windows and
 pxrusdGeom.dylib on Mac for the usdGeom component.
 
 > Note: This prefix does not apply to shared objects used for Python bindings.
+
+##### Address Sanitizer
+
+Address Sanitizer's memory leak detection will trigger many assertions that
+are more the responsibility of Leak Sanitizer than Address Sanitizer. To get an
+address sanitized build of OpenUSD without leak detection, build with 
+the flag `-fsanitize=address` and set the following option:
+
+```bash
+export ASAN_OPTIONS=detect_leaks=0
+```
+
+This can also be defaulted within code by defining the following function
+(see [ASAN runtime flags](https://github.com/google/sanitizers/wiki/AddressSanitizerFlags#run-time-flags))
+
+```cpp
+const char *__asan_default_options() {
+  return "detect_leaks=0";
+}
+```
 
 ## USD Developer Options
 
