@@ -404,7 +404,7 @@ PcpPrimIndex_Graph::_ApplyNodeIndexMapping(
     // Get the new index for oldIndex -- nodeIndexMap[oldIndex] or InvalidIdx if
     // erased.  This helper passes InvalidIdx through unchanged so it can be
     // applied to a node's parent/origin links directly.
-    auto getNewIndex = [&nodeIndexMap](size_t oldIndex) -> _NodeIndexType {
+    auto getNewIndex = [&nodeIndexMap, InvalidIdx](size_t oldIndex) -> _NodeIndexType {
         return (oldIndex == InvalidIdx) ? InvalidIdx : nodeIndexMap[oldIndex];
     };
 
