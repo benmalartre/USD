@@ -472,6 +472,11 @@ HdxTaskController::_CreateLightingTask()
 
     HdxSimpleLightTaskParams simpleLightParams;
     simpleLightParams.cameraPath = _freeCameraSceneDelegate->GetCameraId();
+    // Only the lights set through SetLightingState (kept in sync by
+    // _SetBuiltInLightingState): the app bridges scene lights itself (spot
+    // cones, shadows). Scene light sprims, which may sit under the controller
+    // id too, would add a second, unshadowed copy of every light.
+    simpleLightParams.lightIncludePaths = {};
 
     GetRenderIndex()->InsertTask<HdxSimpleLightTask>(&_delegate,
         _simpleLightTaskId);
@@ -866,6 +871,22 @@ protected:
     GfMatrix4d _ComputeFrustumMatrix(GlfSimpleLight const &light)
     {
         const GfVec4d pos = light.GetPosition();
+
+        // Spot: a perspective shadow camera at the light, looking down the
+        // cone, wide enough to cover it.
+        if (pos[3] != 0.0 && light.GetSpotCutoff() < 89.0f) {
+            GfVec3d axis(light.GetSpotDirection());
+            if (axis.GetLength() > 1e-9) {
+                axis.Normalize();
+                GfFrustum spot;
+                spot.SetPosition(GfVec3d(pos[0], pos[1], pos[2]));
+                spot.SetRotation(GfRotation(GfVec3d(0, 0, -1), axis));
+                const double fov = std::min(170.0, 2.0 * light.GetSpotCutoff() + 4.0);
+                spot.SetPerspective(fov, 1.0, 0.1, 200.0);
+                return spot.ComputeViewMatrix() * spot.ComputeProjectionMatrix();
+            }
+        }
+
         GfVec3d lightDir = GfVec3d(pos[0], pos[1], pos[2]).GetNormalized();
 
         GfFrustum frustum;
@@ -1901,9 +1922,11 @@ HdxTaskController::_SetBuiltInLightingState(
                 _ReplaceLightSprim(i, activeLights[i], lightPath);
             } 
         }
-        // Now that everything matches, remove the last item in _lightIds
-        _RemoveLightSprim(_lightIds.size()-1);
-        _lightIds.pop_back();
+        // Now that everything matches, remove every extra item in _lightIds
+        while (_lightIds.size() > activeLights.size()) {
+            _RemoveLightSprim(_lightIds.size()-1);
+            _lightIds.pop_back();
+        }
     }
 
     // If there has been no change in the number of lights we still may need to 
@@ -1953,10 +1976,12 @@ HdxTaskController::SetLightingState(GlfSimpleLightingContextPtr const& src)
             HdTokens->params);
 
     if (lightParams.sceneAmbient != src->GetSceneAmbient() ||
-        lightParams.material != src->GetMaterial()) {
+        lightParams.material != src->GetMaterial() ||
+        lightParams.lightIncludePaths != _lightIds) {
 
         lightParams.sceneAmbient = src->GetSceneAmbient();
         lightParams.material = src->GetMaterial();
+        lightParams.lightIncludePaths = _lightIds;
 
         _delegate.SetParameter(
             _simpleLightTaskId, HdTokens->params, lightParams);

@@ -780,6 +780,7 @@ ZLIB = Dependency("zlib", InstallZlib, "include/zlib.h")
 BOOST_VERSION_FILES = [
     "include/boost/version.hpp",
     "include/boost-1_76/boost/version.hpp",
+    "include/boost-1_80/boost/version.hpp",
     "include/boost-1_84/boost/version.hpp",
     "include/boost-1_88/boost/version.hpp"
 ]
