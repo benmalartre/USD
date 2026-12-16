@@ -26,6 +26,7 @@
 
 #include "pxr/imaging/glf/simpleLightingContext.h"
 
+#include "pxr/base/tf/envSetting.h"
 #include "pxr/base/tf/staticTokens.h"
 
 #include "pxr/base/tf/hash.h"
@@ -33,6 +34,12 @@
 #include <sstream>
 
 PXR_NAMESPACE_OPEN_SCOPE
+
+// Every shader with lighting declares this many shadow maps, used or not, and
+// shadowCompare() switches over them. The application must not cast more
+// shadows than this.
+TF_DEFINE_ENV_SETTING(HDST_MAX_SHADOWS, 32,
+    "Maximum number of shadow maps the lighting shader can sample.");
 
 TF_DEFINE_PRIVATE_TOKENS(
     _tokens,
@@ -56,7 +63,7 @@ HdStSimpleLightingShader::HdStSimpleLightingShader(const Hgi* hgi)
     , _renderParam(nullptr)
     , _maxShadows(hgi ?
         std::min(
-            (size_t) 32, 
+            (size_t) std::max(1, TfGetEnvSetting(HDST_MAX_SHADOWS)),
             hgi->GetCapabilities()->GetMaxSamplersPerShaderStage() / 2)
         : 16)
 {

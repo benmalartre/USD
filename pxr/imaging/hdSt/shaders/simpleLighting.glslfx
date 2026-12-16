@@ -258,7 +258,107 @@ shadowCompare(int shadowIndex, vec4 coord)
     // XXX: sample the next cascade over?
     coord.xy = clamp(coord.xy, vec2(0), vec2(1));
 
-    return HdGet_shadowCompareTextures(shadowIndex, coord.xyz).x;
+    // A constant index per case: on Metal a variable index into the shadow
+    // texture array copies the whole array for every fragment.
+    switch (shadowIndex) {
+#if NUM_SHADOWS > 0
+    case 0: return HdGet_shadowCompareTextures(0, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 1
+    case 1: return HdGet_shadowCompareTextures(1, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 2
+    case 2: return HdGet_shadowCompareTextures(2, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 3
+    case 3: return HdGet_shadowCompareTextures(3, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 4
+    case 4: return HdGet_shadowCompareTextures(4, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 5
+    case 5: return HdGet_shadowCompareTextures(5, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 6
+    case 6: return HdGet_shadowCompareTextures(6, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 7
+    case 7: return HdGet_shadowCompareTextures(7, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 8
+    case 8: return HdGet_shadowCompareTextures(8, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 9
+    case 9: return HdGet_shadowCompareTextures(9, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 10
+    case 10: return HdGet_shadowCompareTextures(10, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 11
+    case 11: return HdGet_shadowCompareTextures(11, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 12
+    case 12: return HdGet_shadowCompareTextures(12, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 13
+    case 13: return HdGet_shadowCompareTextures(13, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 14
+    case 14: return HdGet_shadowCompareTextures(14, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 15
+    case 15: return HdGet_shadowCompareTextures(15, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 16
+    case 16: return HdGet_shadowCompareTextures(16, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 17
+    case 17: return HdGet_shadowCompareTextures(17, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 18
+    case 18: return HdGet_shadowCompareTextures(18, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 19
+    case 19: return HdGet_shadowCompareTextures(19, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 20
+    case 20: return HdGet_shadowCompareTextures(20, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 21
+    case 21: return HdGet_shadowCompareTextures(21, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 22
+    case 22: return HdGet_shadowCompareTextures(22, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 23
+    case 23: return HdGet_shadowCompareTextures(23, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 24
+    case 24: return HdGet_shadowCompareTextures(24, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 25
+    case 25: return HdGet_shadowCompareTextures(25, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 26
+    case 26: return HdGet_shadowCompareTextures(26, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 27
+    case 27: return HdGet_shadowCompareTextures(27, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 28
+    case 28: return HdGet_shadowCompareTextures(28, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 29
+    case 29: return HdGet_shadowCompareTextures(29, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 30
+    case 30: return HdGet_shadowCompareTextures(30, coord.xyz).x;
+#endif
+#if NUM_SHADOWS > 31
+    case 31: return HdGet_shadowCompareTextures(31, coord.xyz).x;
+#endif
+    default: return 1.0;
+    }
 }
 
 #ifndef SHADOW_FILTER

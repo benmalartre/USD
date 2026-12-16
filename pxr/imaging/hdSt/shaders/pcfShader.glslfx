@@ -30,25 +30,6 @@
 FORWARD_DECL(float shadowSample(int index, vec4 coord));
 FORWARD_DECL(float shadowCompare(int index, vec4 coord));
 
-vec2 jitter[JITTER_NUM_SAMPLES] = {
-    vec2(-0.94201624, -0.39906216),
-    vec2( 0.94558609, -0.76890725),
-    vec2(-0.09418410, -0.92938870),
-    vec2( 0.34495938,  0.29387760),
-    vec2(-0.91588581,  0.45771432),
-    vec2(-0.81544232, -0.87912464),
-    vec2(-0.38277543,  0.27676845),
-    vec2( 0.97484398,  0.75648379),
-    vec2( 0.44323325, -0.97511554),
-    vec2( 0.53742981, -0.47373420),
-    vec2(-0.26496911, -0.41893023),
-    vec2( 0.79197514,  0.19090188),
-    vec2(-0.24188840,  0.99706507),
-    vec2(-0.81409955,  0.91437590),
-    vec2( 0.19984126,  0.78641367),
-    vec2( 0.14383161, -0.14100790)
-};
-
 in vec2 FshadowFilterWidth[NUM_SHADOWS];
 
 float
@@ -56,15 +37,32 @@ shadowFilter(int index, vec4 Pshadow, vec4 Peye)
 {
     vec2 filterWidth = FshadowFilterWidth[index];
 
-    float sum = 0.0;
-    for (int i=0; i<PCF_NUM_SAMPLES; ++i) {
-        // Note that the perspective division has not been applied to
-        // either Pshadow or filterWidth.
-        vec2 offset = jitter[i] * filterWidth;
+    // Note that the perspective division has not been applied to either
+    // Pshadow or filterWidth.
+
+    // 4 taps on the kernel rim first: fully lit or fully shadowed points,
+    // most of the screen, stop there.
+    float rim = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        float a = float(i) * 1.57079633 + 0.78539816;
+        vec2 offset = vec2(cos(a), sin(a)) * filterWidth;
+        rim += shadowCompare(index, Pshadow + vec4(offset, 0, 0));
+    }
+    if (rim < 0.001 || rim > 3.999) {
+        return rim * 0.25;
+    }
+
+    // penumbra: the full kernel on a golden angle disk (no jitter table: a
+    // global array is set up again for every fragment on Metal)
+    float sum = rim;
+    for (int i = 0; i < PCF_NUM_SAMPLES; ++i) {
+        float r = sqrt((float(i) + 0.5) / float(PCF_NUM_SAMPLES));
+        float a = float(i) * 2.39996323;
+        vec2 offset = vec2(cos(a), sin(a)) * (r * filterWidth);
         sum += shadowCompare(index, Pshadow + vec4(offset, 0, 0));
-    } 
-    return sum / float(PCF_NUM_SAMPLES);
-} 
+    }
+    return sum / float(PCF_NUM_SAMPLES + 4);
+}
 
 #endif // NUM_SHADOWS > 0
 
@@ -83,25 +81,6 @@ shadowFilter(int index, vec4 Pshadow, vec4 Peye)
 FORWARD_DECL(float shadowSample(int index, vec4 coord));
 FORWARD_DECL(float shadowCompare(int index, vec4 coord));
 
-vec2 jitter[JITTER_NUM_SAMPLES] = {
-    vec2(-0.94201624, -0.39906216),
-    vec2( 0.94558609, -0.76890725),
-    vec2(-0.09418410, -0.92938870),
-    vec2( 0.34495938,  0.29387760),
-    vec2(-0.91588581,  0.45771432),
-    vec2(-0.81544232, -0.87912464),
-    vec2(-0.38277543,  0.27676845),
-    vec2( 0.97484398,  0.75648379),
-    vec2( 0.44323325, -0.97511554),
-    vec2( 0.53742981, -0.47373420),
-    vec2(-0.26496911, -0.41893023),
-    vec2( 0.79197514,  0.19090188),
-    vec2(-0.24188840,  0.99706507),
-    vec2(-0.81409955,  0.91437590),
-    vec2( 0.19984126,  0.78641367),
-    vec2( 0.14383161, -0.14100790)
-};
-
 // defined in simpleLighting.glslfx
 FORWARD_DECL(vec2 computeShadowFilterWidth(int index, vec4 Peye));
 
@@ -110,14 +89,31 @@ shadowFilter(int index, vec4 Pshadow, vec4 Peye)
 {
     vec2 filterWidth = computeShadowFilterWidth(index, Peye);
 
-    float sum = 0.0;
-    for (int i=0; i<PCF_NUM_SAMPLES; ++i) { 
-        // Note that the perspective division has not been applied to
-        // either Pshadow or filterWidth.
-        vec2 offset = jitter[i] * filterWidth;
+    // Note that the perspective division has not been applied to either
+    // Pshadow or filterWidth.
+
+    // 4 taps on the kernel rim first: fully lit or fully shadowed points,
+    // most of the screen, stop there.
+    float rim = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        float a = float(i) * 1.57079633 + 0.78539816;
+        vec2 offset = vec2(cos(a), sin(a)) * filterWidth;
+        rim += shadowCompare(index, Pshadow + vec4(offset, 0, 0));
+    }
+    if (rim < 0.001 || rim > 3.999) {
+        return rim * 0.25;
+    }
+
+    // penumbra: the full kernel on a golden angle disk (no jitter table: a
+    // global array is set up again for every fragment on Metal)
+    float sum = rim;
+    for (int i = 0; i < PCF_NUM_SAMPLES; ++i) {
+        float r = sqrt((float(i) + 0.5) / float(PCF_NUM_SAMPLES));
+        float a = float(i) * 2.39996323;
+        vec2 offset = vec2(cos(a), sin(a)) * (r * filterWidth);
         sum += shadowCompare(index, Pshadow + vec4(offset, 0, 0));
-    } 
-    return sum / float(PCF_NUM_SAMPLES);
+    }
+    return sum / float(PCF_NUM_SAMPLES + 4);
 }
 
 
