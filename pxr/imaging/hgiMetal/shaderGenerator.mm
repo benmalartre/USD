@@ -927,15 +927,25 @@ ShaderStageData::AccumulateTextureBindings(
 {
     HgiMetalShaderSectionPtrVector stageShaderSections;
 
+    // Argument buffer ids must increase, and an array of N textures takes N
+    // ids: each texture goes at its bindIndex (the slot the resource bindings
+    // fill, an array's elements at the slots after it), never below the
+    // previous one's end. Callers leaving bindIndex at 0 get 0, 1, 2...
+    uint32_t nextId = 0;
     for (size_t i = 0; i < textures.size(); i++) {
         //Create the sampler shader section
         const std::string &texName = textures[i].nameInShader;
 
+        const uint32_t id = std::max(nextId, textures[i].bindIndex);
+        // arraySize > 0 is declared array<..., arraySize> (sampler too)
+        nextId = id + (textures[i].arraySize > 0 ?
+            static_cast<uint32_t>(textures[i].arraySize) : 1u);
+
         const HgiShaderSectionAttributeVector samplerAttributes = {
-            HgiShaderSectionAttribute{"id", std::to_string(i)}
+            HgiShaderSectionAttribute{"id", std::to_string(id)}
         };
         const HgiShaderSectionAttributeVector textureAttributes = {
-            HgiShaderSectionAttribute{"id", std::to_string(i)}
+            HgiShaderSectionAttribute{"id", std::to_string(id)}
         };
         
         //Shader section vector on the generator

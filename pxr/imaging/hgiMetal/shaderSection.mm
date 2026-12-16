@@ -353,9 +353,11 @@ HgiMetalTextureShaderSection::VisitScopeMemberDeclarations(std::ostream &ss)
 bool
 HgiMetalTextureShaderSection::VisitScopeFunctionDefinitions(std::ostream &ss)
 {
-    const std::string defValue = _GetDefaultValue().empty()
-        ? "0"
-        : _GetDefaultValue();
+    // An unbound shadow map lights the point (1): read as 0 it would shadow
+    // every point of its light.
+    const std::string defValue = !_GetDefaultValue().empty()
+        ? _GetDefaultValue()
+        : (_textureType == HgiShaderTextureTypeShadowTexture ? "1" : "0");
 
     if (_arrayOfTexturesSize > 0) {
         if (_textureType == HgiShaderTextureTypeShadowTexture) {

@@ -82,7 +82,11 @@ HgiMetalCapabilities::HgiMetalCapabilities(id<MTLDevice> device)
     
     _SetFlag(HgiDeviceCapabilitiesBitsIndirectCommandBuffers, icbSupported);
 
-    _SetFlag(HgiDeviceCapabilitiesBitsSingleSlotResourceArrays, true);
+    // An array<texture, N> [[id(k)]] in an argument buffer takes ids k..k+N-1,
+    // and the resource bindings fill its elements at those slots: Storm must
+    // reserve N texture units for it, or the textures after the array (the
+    // material's, once the shadow compare textures are added) overlap it.
+    _SetFlag(HgiDeviceCapabilitiesBitsSingleSlotResourceArrays, false);
 
     _SetFlag(HgiDeviceCapabilitiesForceEarlyFragmentTest, true);
 

@@ -329,9 +329,20 @@ def CodesignPath(path, identifier, team_identifier,
             ["codesign", "--force", "--sign", identifier,
              "--generate-entitlement-der", "--verbose", path])
     else:
-        subprocess.check_call(
+        result = subprocess.run(
             ["codesign", "--force", "--sign", identifier, path],
-            stdout=devout, stderr=devout)
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if result.returncode != 0 and identifier != "-":
+            # The identity's key can be out of reach (locked keychain, access
+            # prompt denied): a local build runs fine signed ad-hoc.
+            print(f"codesign with {identifier} failed on {path}:\n"
+                  f"  {result.stdout.strip()}\n  falling back to ad-hoc signing",
+                  file=sys.stderr)
+            result = subprocess.run(
+                ["codesign", "--force", "--sign", "-", path],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"codesign failed on {path}: {result.stdout.strip()}")
     return True
 
 

@@ -168,12 +168,24 @@ HgiMetalResourceBindings::BindResources(
         if (bufDesc.writable) {
             usageFlags |= MTLResourceUsageWrite;
         }
-        MTLRenderStages stageFlags;
-        if (bufDesc.stageUsage & HgiShaderStageVertex) {
+        // Every stage Metal runs as its vertex stage (Storm draws meshes
+        // through post-tessellation vertex functions), and both when unsure:
+        // a buffer missing a stage it is read in is not synchronized with
+        // the blits writing it (streamed points read half-uploaded).
+        MTLRenderStages stageFlags = 0;
+        if (bufDesc.stageUsage & (HgiShaderStageVertex |
+                                  HgiShaderStageTessellationControl |
+                                  HgiShaderStageTessellationEval |
+                                  HgiShaderStageGeometry |
+                                  HgiShaderStagePostTessellationControl |
+                                  HgiShaderStagePostTessellationVertex)) {
             stageFlags |= MTLRenderStageVertex;
         }
         if (bufDesc.stageUsage & HgiShaderStageFragment) {
             stageFlags |= MTLRenderStageFragment;
+        }
+        if (stageFlags == 0) {
+            stageFlags = MTLRenderStageVertex | MTLRenderStageFragment;
         }
         [renderEncoder useResource:bufferId
                              usage:usageFlags
