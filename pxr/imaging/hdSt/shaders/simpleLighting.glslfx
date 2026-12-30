@@ -205,11 +205,13 @@ shadowTangentLength(vec4 dir, vec4 Peye)
 vec2
 computeShadowFilterWidth(int index, vec4 Peye)
 {
-    ShadowMatrix shadowMat = GetShadow(index);
+    // only two columns of shadowToEye: no 4x4 matrix product per fragment
+    MAT4 shadowToWorld = HdGet_shadow_shadowToWorldMatrix(index);
+    MAT4 worldToView = GetWorldToViewMatrix();
     return
-        vec2(shadowMat.blur) /
-        vec2(shadowTangentLength(vec4(shadowMat.shadowToEyeMatrix[0]), Peye),
-             shadowTangentLength(vec4(shadowMat.shadowToEyeMatrix[1]), Peye));
+        vec2(HdGet_shadow_blur(index)) /
+        vec2(shadowTangentLength(vec4(worldToView * shadowToWorld[0]), Peye),
+             shadowTangentLength(vec4(worldToView * shadowToWorld[1]), Peye));
 }
 
 #endif  // NUM_SHADOWS == 0
@@ -251,7 +253,7 @@ float
 shadowCompare(int shadowIndex, vec4 coord)
 {
     coord /= coord.w;
-    coord.z = min(1.0, coord.z + GetShadow(shadowIndex).bias);
+    coord.z = min(1.0, coord.z + HdGet_shadow_bias(shadowIndex));
 
     // Cascade selection (in shadowing()) ensures Pshadow.xy is in [0,1],
     // but shadowFilter() can throw that off so we need to clamp.
@@ -378,7 +380,8 @@ shadowing(int lightIndex, vec4 Peye)
          shadowIndex <= GetLightSource(lightIndex).shadowIndexEnd;
          ++shadowIndex) {
 
-        vec4 coord = vec4(GetShadow(shadowIndex).eyeToShadowMatrix * Peye);
+        vec4 coord = vec4(HdGet_shadow_worldToShadowMatrix(shadowIndex) *
+                          (GetWorldToViewInverseMatrix() * Peye));
 
         // If the point-to-be-lit isn't covered by this cascade, skip to
         // the next one...
@@ -532,8 +535,10 @@ integrateLightsDefault(vec4 Peye, vec3 Neye, LightingInterfaceProperties props)
             atten *= lightSpotAttenuation(l, i);
 
 #if USE_SHADOWS
-            float shadow = light.hasShadow ?
-                shadowing(/*lightIndex=*/i, Peye) : 1.0;
+            // facing away from the light the diffuse is 0 already: no
+            // shadow taps (half the leaves of a canopy), and no specular
+            float shadow = !light.hasShadow ? 1.0 :
+                NdotL > 0.0 ? shadowing(/*lightIndex=*/i, Peye) : 0.0;
 #else
             float shadow = 1.0;
 #endif

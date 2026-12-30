@@ -246,6 +246,7 @@ HdxTaskController::_CreateRenderGraph()
         _CreateLightingTask();
         _CreateShadowTask();
         _renderTaskIds.push_back(_CreateSkydomeTask());
+        _renderTaskIds.push_back(_CreateDepthPrepassTask());
         _renderTaskIds.push_back(_CreateRenderTask(
             HdStMaterialTagTokens->defaultMaterialTag));
         _renderTaskIds.push_back(_CreateRenderTask(
@@ -317,7 +318,7 @@ HdxTaskController::_CreateRenderTask(TfToken const& materialTag)
     renderParams.overrideWindowPolicy = _overrideWindowPolicy;
 
     // Set the blend state based on material tag.
-    _SetBlendStateForMaterialTag(materialTag, &renderParams);
+    _SetPassStateForTask(taskId, materialTag, &renderParams);
 
     HdRprimCollection collection(HdTokens->geometry,
                                  HdReprSelector(HdReprTokens->smoothHull),
@@ -350,6 +351,132 @@ HdxTaskController::_CreateRenderTask(TfToken const& materialTag)
     _delegate.SetParameter(taskId, HdTokens->renderTags, renderTags);
 
     return taskId;
+}
+
+SdfPath
+HdxTaskController::_CreateDepthPrepassTask()
+{
+    _depthPrepassTaskId =
+        GetControllerId().AppendChild(TfToken("depthPrepassTask"));
+    const TfToken materialTag = HdStMaterialTagTokens->defaultMaterialTag;
+
+    HdxRenderTaskParams renderParams;
+    renderParams.camera = _freeCameraSceneDelegate->GetCameraId();
+    renderParams.viewport = _viewport;
+    renderParams.framing = _framing;
+    renderParams.overrideWindowPolicy = _overrideWindowPolicy;
+    _SetPassStateForTask(_depthPrepassTaskId, materialTag, &renderParams);
+
+    // the opaque pass's collection: the same draw items, depth only
+    HdRprimCollection collection(HdTokens->geometry,
+                                 HdReprSelector(HdReprTokens->smoothHull),
+                                 /*forcedRepr*/ false,
+                                 materialTag);
+    collection.SetRootPath(SdfPath::AbsoluteRootPath());
+
+    GetRenderIndex()->InsertTask<HdxRenderTask>(&_delegate,
+        _depthPrepassTaskId);
+
+    TfTokenVector renderTags = { HdRenderTagTokens->geometry };
+    _delegate.SetParameter(_depthPrepassTaskId, HdTokens->params,
+        renderParams);
+    _delegate.SetParameter(_depthPrepassTaskId, HdTokens->collection,
+        collection);
+    _delegate.SetParameter(_depthPrepassTaskId, HdTokens->renderTags,
+        renderTags);
+
+    return _depthPrepassTaskId;
+}
+
+void
+HdxTaskController::_SetPassStateForTask(
+    SdfPath const& taskId,
+    TfToken const& materialTag,
+    HdxRenderTaskParams *renderParams) const
+{
+    if (!TF_VERIFY(renderParams)) {
+        return;
+    }
+    _SetBlendStateForMaterialTag(materialTag, renderParams);
+
+    if (taskId == _depthPrepassTaskId) {
+        // Bound to the depth output only (SetRenderOutputs): the render pass
+        // shader writes no color, so the material and lighting are dead code.
+        renderParams->depthMaskEnable = true;
+        renderParams->depthFunc = HdCmpFuncLEqual;
+        renderParams->enableAlphaToCoverage = false;
+        renderParams->depthBiasUseDefault = true;
+        renderParams->depthBiasEnable = false;
+    } else if (_depthPrepass &&
+               materialTag == HdStMaterialTagTokens->defaultMaterialTag) {
+        // Depth is in place: shade only the nearest surface. The two passes
+        // are different programs, so their depths may differ in the last
+        // bits: a small bias toward the eye keeps the visible surface
+        // passing LEQUAL.
+        renderParams->depthMaskEnable = false;
+        renderParams->depthFunc = HdCmpFuncLEqual;
+        renderParams->depthBiasUseDefault = false;
+        renderParams->depthBiasEnable = true;
+        renderParams->depthBiasConstantFactor = -1.0f;
+        renderParams->depthBiasSlopeFactor = -1.0f;
+    }
+}
+
+void
+HdxTaskController::SetMsaaSampleCount(int count)
+{
+    int samples = 0;
+    if (count > 0) {
+        samples = 1;
+        while (samples * 2 <= std::min(count, 8)) {
+            samples *= 2;
+        }
+    }
+    if (_msaaSampleCount == samples) {
+        return;
+    }
+    _msaaSampleCount = samples;
+    if (_aovOutputs.empty()) {
+        return;
+    }
+    // the buffers are created with their sample count: make them again
+    const TfTokenVector outputs = _aovOutputs;
+    _aovOutputs.clear();
+    SetRenderOutputs(outputs);
+}
+
+void
+HdxTaskController::SetEnableDepthPrepass(bool enable)
+{
+    if (_depthPrepass == enable || _depthPrepassTaskId.IsEmpty()) {
+        _depthPrepass = enable;
+        return;
+    }
+    _depthPrepass = enable;
+
+    // the opaque pass's depth state follows
+    const SdfPath opaqueId =
+        _GetRenderTaskPath(HdStMaterialTagTokens->defaultMaterialTag);
+    for (SdfPath const& renderTaskId : _renderTaskIds) {
+        if (renderTaskId != opaqueId) {
+            continue;
+        }
+        HdxRenderTaskParams params =
+            _delegate.GetParameter<HdxRenderTaskParams>(
+                renderTaskId, HdTokens->params);
+        if (!enable) {
+            // back to the plain opaque state
+            params.depthBiasUseDefault = true;
+            params.depthBiasEnable = false;
+            params.depthBiasConstantFactor = 0.0f;
+            params.depthBiasSlopeFactor = 1.0f;
+        }
+        _SetPassStateForTask(renderTaskId,
+            HdStMaterialTagTokens->defaultMaterialTag, &params);
+        _delegate.SetParameter(renderTaskId, HdTokens->params, params);
+        GetRenderIndex()->GetChangeTracker().MarkTaskDirty(
+            renderTaskId, HdChangeTracker::DirtyParams);
+    }
 }
 
 void
@@ -737,6 +864,13 @@ HdxTaskController::GetRenderingTaskPaths() const
             if (id == volumeId) {
                 hasVolume = true;
                 continue;
+            }
+            if (id == _depthPrepassTaskId) {
+                // without outputs it would draw color to the framebuffer
+                if (!_depthPrepass || _delegate.GetParameter<HdxRenderTaskParams>(
+                        id, HdTokens->params).aovBindings.empty()) {
+                    continue;
+                }
             }
             paths.push_back(id);
         }
@@ -1233,8 +1367,9 @@ HdxTaskController::SetRenderOutputs(TfTokenVector const& outputs)
         }
     }
 
-    const uint32_t msaaSampleCount =
-        std::clamp(TfGetEnvSetting(HDX_MSAA_SAMPLE_COUNT), 1, 16);
+    const uint32_t msaaSampleCount = _msaaSampleCount > 0 ?
+        uint32_t(_msaaSampleCount) :
+        uint32_t(std::clamp(TfGetEnvSetting(HDX_MSAA_SAMPLE_COUNT), 1, 16));
     // Add the new renderbuffers. _GetAovPath returns ids of the form
     // {controller_id}/aov_{name}.
     for (size_t i = 0; i < localOutputs.size(); ++i) {
@@ -1299,6 +1434,15 @@ HdxTaskController::SetRenderOutputs(TfTokenVector const& outputs)
                 HdTokens->params);
 
         rParams.aovBindings = aovBindings;
+        if (renderTaskId == _depthPrepassTaskId) {
+            HdRenderPassAovBindingVector depthOnly;
+            for (HdRenderPassAovBinding const& binding : aovBindings) {
+                if (binding.aovName == HdAovTokens->depth) {
+                    depthOnly.push_back(binding);
+                }
+            }
+            rParams.aovBindings = depthOnly;
+        }
         if (renderTaskId == volumeId || renderTaskId == translucentId) {
             rParams.aovInputBindings = aovInputBindings;
         }
@@ -1616,8 +1760,9 @@ HdxTaskController::SetRenderParams(HdxRenderTaskParams const& params)
         mergedParams.useAovMultiSample = oldParams.useAovMultiSample;
         mergedParams.resolveAovMultiSample = oldParams.resolveAovMultiSample;
 
-        // We also explicitly manage blend params, based on the material tag.
-        _SetBlendStateForMaterialTag(
+        // We also explicitly manage blend params, based on the material tag,
+        // and the depth prepass's state.
+        _SetPassStateForTask(renderTaskId,
             collection.GetMaterialTag(), &mergedParams);
 
         if (mergedParams != oldParams) {
@@ -1645,6 +1790,19 @@ HdxTaskController::SetRenderParams(HdxRenderTaskParams const& params)
     }
 }
 
+
+void
+HdxTaskController::SetShadowRenderTags(TfTokenVector const& renderTags)
+{
+    if (_shadowTaskId.IsEmpty()) {
+        return;
+    }
+    if (_delegate.GetTaskRenderTags(_shadowTaskId) != renderTags) {
+        _delegate.SetParameter(_shadowTaskId, _tokens->renderTags, renderTags);
+        GetRenderIndex()->GetChangeTracker().MarkTaskDirty(
+            _shadowTaskId, HdChangeTracker::DirtyRenderTags);
+    }
+}
 
 void
 HdxTaskController::SetRenderTags(TfTokenVector const& renderTags)

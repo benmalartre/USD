@@ -107,6 +107,26 @@ public:
     HDX_API
     void SetRenderTags(TfTokenVector const& renderTags);
 
+    /// Set the render tags the shadow task draws into the shadow maps
+    /// (default: geometry). Lets cheap stand-ins cast the shadows of
+    /// geometry only the camera passes draw.
+    HDX_API
+    void SetShadowRenderTags(TfTokenVector const& renderTags);
+
+    /// Draw the opaque geometry's depth first (Storm), then shade it with the
+    /// depth test LEQUAL and no depth writes: hidden fragments are rejected
+    /// before shading, instead of each overlapping layer (foliage) running
+    /// lighting and shadow filtering. Costs a second vertex pass.
+    HDX_API
+    void SetEnableDepthPrepass(bool enable);
+
+    /// MSAA samples of the render buffers (Storm): 1 (off), 2, 4 or 8,
+    /// other counts round down to one of them; 0: HDX_MSAA_SAMPLE_COUNT.
+    /// A change rebuilds the render buffers: set the render output settings
+    /// (clear values) again after it.
+    HDX_API
+    void SetMsaaSampleCount(int count);
+
     /// -------------------------------------------------------
     /// AOV API
 
@@ -305,6 +325,12 @@ private:
     void _CreateShadowTask();
     SdfPath _CreateSkydomeTask();
     SdfPath _CreateRenderTask(TfToken const& materialTag);
+    SdfPath _CreateDepthPrepassTask();
+    // blend state of the material tag, then the depth prepass's state on
+    // the prepass and the opaque pass it feeds
+    void _SetPassStateForTask(SdfPath const& taskId,
+                              TfToken const& materialTag,
+                              HdxRenderTaskParams *renderParams) const;
     void _CreateOitResolveTask();
     void _CreateSelectionTask();
     void _CreateColorizeSelectionTask();
@@ -417,6 +443,9 @@ private:
     // Generated tasks.
     SdfPath _simpleLightTaskId;
     SdfPath _shadowTaskId;
+    SdfPath _depthPrepassTaskId;
+    bool _depthPrepass = false;
+    int _msaaSampleCount = 0;
     SdfPathVector _renderTaskIds;
     SdfPath _aovInputTaskId;
     SdfPath _oitResolveTaskId;
